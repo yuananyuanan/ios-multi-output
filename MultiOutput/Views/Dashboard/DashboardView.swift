@@ -15,6 +15,10 @@ struct DashboardView: View {
                 MetricRow(label: "状态", value: model.stack.micHold.statusText)
                 MetricRow(label: "当前输入", value: model.stack.micHold.inputDescription)
                 MetricRow(label: "当前输出", value: model.stack.micHold.outputDescription)
+                MetricRow(label: "上次步骤", value: model.stack.micHold.lastStep)
+                if !model.stack.micHold.lastEvent.isEmpty {
+                    MetricRow(label: "最近事件", value: model.stack.micHold.lastEvent)
+                }
                 if model.stack.micHold.isOn {
                     if model.stack.micHold.outputIsHandsFree {
                         Text("⚠️ 输出已走蓝牙通话通道（HFP），车机大概率显示「通话中」，占位没守住。")

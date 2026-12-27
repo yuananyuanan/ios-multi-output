@@ -20,6 +20,8 @@ final class MicHoldManager {
     private(set) var outputDescription = "未开启"
     private(set) var statusText = "未开启"
     private(set) var lastEvent = ""
+    /// 上次开启走到的步骤（持久化）：闪退重开后界面显示，定位崩溃点。
+    private(set) var lastStep: String = UserDefaults.standard.string(forKey: "micHoldLastStep") ?? "无记录"
     /// 输入是否为本机麦克风（占位是否守住的核心指标）。
     private(set) var inputIsBuiltInMic = false
     /// 输出是否走蓝牙通话通道（HFP）——为 true 说明车机大概率显示「通话中」。
@@ -37,6 +39,8 @@ final class MicHoldManager {
     @ObservationIgnored private var desiredOn = false
     @ObservationIgnored private var operationTask: Task<Void, Never>?
     @ObservationIgnored private var isRestartingEngine = false
+    @ObservationIgnored private var lastReassertAt: Date = .distantPast
+    @ObservationIgnored private var lastOverrideSpeaker: Bool?
 
     func setOn(_ on: Bool) async {
         desiredOn = on
@@ -58,10 +62,15 @@ final class MicHoldManager {
         // 开启失败要能还原开启前的会话，先快照。
         let previous = MicHoldSessionSnapshot(session: session)
         do {
+            step("1 请求麦克风权限")
             try await PermissionsManager.ensureMicrophone()
+            step("2 权限通过，激活会话")
             try activateSession()
+            step("3 会话已激活，启动引擎tap")
             try startEngine()
+            step("4 引擎已启动，注册监听")
             startObserving()
+            step("5 全部完成，占位运行中")
             isOn = true
             statusText = "占位运行中"
             refreshRouteDescriptions()
@@ -83,6 +92,8 @@ final class MicHoldManager {
         isOn = false
         stopObserving()
         teardownEngine()
+        lastOverrideSpeaker = nil
+        try? session.overrideOutputAudioPort(.none)
         try? session.setActive(false, options: .notifyOthersOnDeactivation)
         statusText = "未开启"
         inputDescription = "未开启"
@@ -107,11 +118,24 @@ final class MicHoldManager {
             options: [.allowBluetoothA2DP, .mixWithOthers]
         )
         try preferBuiltInMic()
+        step("2.1 setCategory完成，setActive")
         try session.setActive(true)
-        // 明确取消扬声器强制输出，让系统按 A2DP 路由走。
-        try? session.overrideOutputAudioPort(.none)
+        step("2.2 setActive完成，设置输出端口")
+        applyOutputOverride()
         // 激活后再声明一次：部分设备上激活会重置首选输入。
         try preferBuiltInMic()
+    }
+
+    /// playAndRecord 默认输出听筒：无蓝牙媒体/车机/耳机输出时强制扬声器，
+    /// 有 A2DP 等外部输出时取消强制，让系统走外部通道。状态不变不重复调用防自激。
+    private func applyOutputOverride() {
+        let external: [AVAudioSession.Port] = [.bluetoothA2DP, .carAudio, .headphones, .usbAudio, .airPlay, .lineOut, .HDMI]
+        let hasExternal = session.currentRoute.outputs.contains { external.contains($0.portType) }
+        let wantSpeaker = !hasExternal
+        guard lastOverrideSpeaker != wantSpeaker else { return }
+        lastOverrideSpeaker = wantSpeaker
+        try? session.overrideOutputAudioPort(wantSpeaker ? .speaker : .none)
+        log(wantSpeaker ? "无蓝牙媒体输出，输出切本机扬声器" : "检测到外部输出，取消扬声器强制")
     }
 
     private func preferBuiltInMic() throws {
@@ -133,11 +157,11 @@ final class MicHoldManager {
         }
         input.removeTap(onBus: 0)
         // 监听输入只为保持会话活跃；采样直接丢弃，不保存。
+        step("3.1 格式校验通过 \(format.sampleRate)Hz \(format.channelCount)声道，installTap")
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { _, _ in }
-        // 静音连接输出，避免啸叫。必须显式传输入格式：format:nil 时
-        // 引擎按混音器立体声格式连接单声道输入，格式不匹配会 abort。
-        engine.connect(input, to: engine.mainMixerNode, format: format)
-        engine.mainMixerNode.outputVolume = 0
+        // 不连混音器：单声道输入连立体声混音器是 NSException abort 高危点，
+        // Swift catch 接不住。只 tap 保持会话活跃，采样丢弃，无啸叫风险。
+        step("3.2 tap已装，engine.start")
         engine.prepare()
         try engine.start()
         self.engine = engine
@@ -176,8 +200,13 @@ final class MicHoldManager {
         })
         observers.append(center.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: nil, queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in self?.handleEngineConfigurationChange() }
+        ) { [weak self] note in
+            // 只处理自己引擎的配置变化，播放引擎的变化不触发占位重启。
+            guard let changed = note.object as? AVAudioEngine else { return }
+            Task { @MainActor in
+                guard let self, changed === self.engine else { return }
+                self.handleEngineConfigurationChange()
+            }
         })
     }
 
@@ -191,7 +220,11 @@ final class MicHoldManager {
         refreshRouteDescriptions()
         log("路由变化：输入 \(inputDescription)，输出 \(outputDescription)")
         // 输入被抢走时重新声明本机麦克风偏好（不保证系统采纳）。
-        if !inputIsBuiltInMic {
+        applyOutputOverride()
+        refreshRouteDescriptions()
+        // 重申冷却 3 秒：setPreferredInput 本身触发路由变化，无冷却会自激循环刷爆主线程。
+        if !inputIsBuiltInMic, Date().timeIntervalSince(lastReassertAt) > 3 {
+            lastReassertAt = Date()
             do {
                 try preferBuiltInMic()
                 refreshRouteDescriptions()
@@ -253,7 +286,9 @@ final class MicHoldManager {
         do {
             teardownEngine()
             try activateSession()
+            step("3 会话已激活，启动引擎tap")
             try startEngine()
+            step("4 引擎已启动，注册监听")
             statusText = "占位运行中"
             refreshRouteDescriptions()
             log("\(reason)后已重启占位：输入 \(inputDescription)，输出 \(outputDescription)")
@@ -287,6 +322,12 @@ final class MicHoldManager {
         outputDescription = route.outputs.isEmpty
             ? "无输出"
             : route.outputs.map { "\(Self.portLabel($0.portType))（\($0.portName)）" }.joined(separator: " + ")
+    }
+
+    private func step(_ name: String) {
+        lastStep = name
+        UserDefaults.standard.set(name, forKey: "micHoldLastStep")
+        UserDefaults.standard.synchronize()
     }
 
     private func log(_ message: String) {
