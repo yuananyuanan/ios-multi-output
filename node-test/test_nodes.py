@@ -35,9 +35,51 @@ def fetch_merged():
 
 
 def fetch_warp_yaml():
-    warp = os.environ["WARP_SUB_URL"]
-    r = requests.get(warp, headers={"User-Agent": "clash.meta"}, timeout=60)
-    return yaml.safe_load(r.text)["proxies"]
+    # Optional: merged SUB_URL links already carry full masque/wg credentials,
+    # so the tester works with only the SUB_URL secret.
+    warp = os.environ.get("WARP_SUB_URL", "").strip()
+    if not warp:
+        print("WARP_SUB_URL not set; deriving masque/wg configs from SUB_URL links", file=sys.stderr)
+        return []
+    try:
+        r = requests.get(warp, headers={"User-Agent": "clash.meta"}, timeout=60)
+        return yaml.safe_load(r.text)["proxies"]
+    except Exception as e:
+        print(f"WARP yaml fetch failed ({e}); falling back to SUB_URL links", file=sys.stderr)
+        return []
+
+
+def masque_from_link(u, q):
+    g = lambda k, d="": q.get(k, [d])[0]
+    if not (g("privateKey") and g("publicKey")): return None
+    return {"type": "masque", "server": u.hostname, "port": u.port or 443,
+            "network": g("network", "h3"), "uri": g("uri", "https://cloudflareaccess.com"),
+            "sni": g("sni"), "private-key": g("privateKey"), "public-key": g("publicKey"),
+            "ip": g("ip", "172.16.0.2"), "congestion-controller": g("cc", "bbr"),
+            "mtu": int(g("mtu", "1280")), "udp": True, "remote-dns-resolve": True,
+            "dns": [d for d in g("dns", "1.1.1.1").split(",") if d]}
+
+
+def wg_from_link(u, q):
+    g = lambda k, d="": q.get(k, [d])[0]
+    if not (g("privateKey") and g("publicKey")): return None
+    peer = {"server": u.hostname, "port": u.port or 2408, "public-key": g("publicKey"),
+            "allowed-ips": ["0.0.0.0/0"],
+            "persistent-keepalive": int(g("keepalive", "25"))}
+    if g("reserved"):
+        peer["reserved"] = [int(x) for x in g("reserved").split(",") if x.strip()]
+    proxy = {"type": "wireguard", "private-key": g("privateKey"), "ip": g("ip", "172.16.0.2"),
+             "peers": [peer], "mtu": int(g("mtu", "1280")), "udp": True,
+             "remote-dns-resolve": True,
+             "dns": [d for d in g("dns", "1.1.1.1").split(",") if d]}
+    if g("obfsParam"):
+        try:
+            ob = json.loads(g("obfsParam"))
+            conv = lambda v: True if str(v).lower() == "true" else False if str(v).lower() == "false" else int(v) if str(v).lstrip("-").isdigit() else v
+            proxy["amnezia-wg-option"] = {k: conv(v) for k, v in ob.items()}
+        except Exception:
+            pass
+    return proxy
 
 
 def link_key(link):
@@ -62,10 +104,10 @@ def build_proxies(links, warp_proxies):
         proxy = None
         if u.scheme == "masque":
             src = masque_by.get((u.hostname, u.port))
-            if src: proxy = dict(src)
+            proxy = dict(src) if src else masque_from_link(u, q)
         elif u.scheme == "wg":
             src = wg_by.get((u.hostname, u.port))
-            if src: proxy = dict(src)
+            proxy = dict(src) if src else wg_from_link(u, q)
         elif u.scheme == "vless":
             proxy = {"type": "vless", "server": u.hostname, "port": u.port,
                      "uuid": urllib.parse.unquote(u.username or ""), "network": q.get("type", ["ws"])[0],
