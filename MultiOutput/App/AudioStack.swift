@@ -40,6 +40,12 @@ final class AudioStack {
             if began { engine.stop() }
         }
         micHold.onEvent = { [weak self] message in self?.monitor.log(.route, message) }
+        micHold.onStopped = { [weak self] in
+            guard let self else { return }
+            micHoldTarget = false
+            applySession()
+            devices.refresh()
+        }
         session.onMediaServicesReset = { [weak self] in
             guard let self else { return }
             monitor.log(.error, "iOS 重置了媒体服务")
@@ -55,12 +61,22 @@ final class AudioStack {
 
     /// 开关「本机麦克风占位」：开启时停掉本 App 播放并让占位会话接管；
     /// 关闭后恢复原来的路由模式会话。
+    /// 开关目标状态 + 串行队列，快速拨动不竞态。
+    private(set) var micHoldTarget = false
+    @ObservationIgnored private var micHoldTask: Task<Void, Never>?
+
     func setMicHold(_ on: Bool) {
-        Task { @MainActor in
-            if on { engine.stop() }
-            await micHold.setOn(on)
-            if !on { applySession() }
-            devices.refresh()
+        micHoldTarget = on
+        let previous = micHoldTask
+        micHoldTask = Task { @MainActor in
+            await previous?.value
+            guard self.micHoldTarget == on else { return }
+            if on { self.engine.stop() }
+            await self.micHold.setOn(on)
+            // 完成时目标已变则不做收尾，等最新操作处理。
+            guard self.micHoldTarget == on else { return }
+            if !on { self.applySession() }
+            self.devices.refresh()
         }
     }
 

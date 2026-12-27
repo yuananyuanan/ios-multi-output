@@ -19,9 +19,12 @@ struct DashboardView: View {
                     if model.stack.micHold.outputIsHandsFree {
                         Text("⚠️ 输出已走蓝牙通话通道（HFP），车机大概率显示「通话中」，占位没守住。")
                             .font(.footnote).foregroundStyle(.red)
-                    } else if model.stack.micHold.inputIsBuiltInMic {
-                        Text("✅ 输入在本机麦克风，输出不在通话通道。开滴滴导航后盯住这两行和车机显示。")
+                    } else if model.stack.micHold.inputIsBuiltInMic && model.stack.micHold.outputIsA2DP {
+                        Text("✅ 输入在本机麦克风，输出走蓝牙媒体 A2DP。开滴滴导航后盯住这两行和车机显示。")
                             .font(.footnote).foregroundStyle(Theme.mint)
+                    } else if model.stack.micHold.inputIsBuiltInMic {
+                        Text("输入在本机麦克风，但输出不是蓝牙媒体 A2DP，还没守住，先确认车机蓝牙媒体已连接。")
+                            .font(.footnote).foregroundStyle(.orange)
                     } else {
                         Text("输入不在本机麦克风，占位可能已被其他 App 抢走。")
                             .font(.footnote).foregroundStyle(.orange)

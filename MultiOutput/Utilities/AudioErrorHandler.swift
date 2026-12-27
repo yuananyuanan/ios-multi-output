@@ -8,6 +8,7 @@ enum AppAudioError: LocalizedError, Equatable {
     case signalUnavailable
     case microphoneDenied
     case noClickDetected
+    case builtInMicUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -17,6 +18,7 @@ enum AppAudioError: LocalizedError, Equatable {
         case .outputUnitUnavailable: "音频引擎的输出单元不可用。"
         case .signalUnavailable: "无法创建测试信号。"
         case .microphoneDenied: "麦克风权限未开启。请到系统设置里打开后再试。"
+        case .builtInMicUnavailable: "找不到本机麦克风，无法开启占位。"
         case .noClickDetected: "麦克风没听到测试咔哒声，调高音量再试。"
         }
     }

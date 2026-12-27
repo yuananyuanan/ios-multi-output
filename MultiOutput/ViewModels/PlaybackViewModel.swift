@@ -84,6 +84,13 @@ final class PlaybackViewModel {
     }
 
     func measureLatency() async {
+        // 延迟测量会改成扬声器测量会话，绝不能在占位运行时冲掉占位会话。
+        guard !stack.micHold.isOn, !stack.micHold.isStarting else {
+            latencyResult = "占位开启中，先关闭占位再测延迟"
+            stack.monitor.log(.engine, "占位开启中，已拒绝延迟测量以免冲掉占位会话")
+            return
+        }
+        guard !isMeasuringLatency else { return }
         isMeasuringLatency = true
         defer {
             isMeasuringLatency = false
