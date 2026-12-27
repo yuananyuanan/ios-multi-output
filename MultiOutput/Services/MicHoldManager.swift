@@ -158,13 +158,20 @@ final class MicHoldManager {
         input.removeTap(onBus: 0)
         // 监听输入只为保持会话活跃；采样直接丢弃，不保存。
         step("3.1 格式校验通过 \(format.sampleRate)Hz \(format.channelCount)声道，installTap")
-        input.installTap(onBus: 0, bufferSize: 1024, format: format) { _, _ in }
+        // tap 回调在实时音频队列执行：闭包绝不能继承 @MainActor 隔离，
+        // 否则 iOS 27 隔离检查直接 SIGTRAP 闪退（v2-v4 根因，崩溃日志实证）。
+        input.installTap(onBus: 0, bufferSize: 1024, format: format, block: Self.discardTap())
         // 不连混音器：单声道输入连立体声混音器是 NSException abort 高危点，
         // Swift catch 接不住。只 tap 保持会话活跃，采样丢弃，无啸叫风险。
         step("3.2 tap已装，engine.start")
         engine.prepare()
         try engine.start()
         self.engine = engine
+    }
+
+    /// nonisolated 工厂：返回的 tap 闭包不带任何隔离、不捕获状态，采样直接丢弃。
+    nonisolated private static func discardTap() -> AVAudioNodeTapBlock {
+        { _, _ in }
     }
 
     private func teardownEngine() {
