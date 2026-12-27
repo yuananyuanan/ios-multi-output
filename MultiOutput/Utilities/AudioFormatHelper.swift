@@ -6,7 +6,7 @@ enum AudioFormatHelper {
     }
 
     static func hertz(_ value: Double) -> String {
-        value > 0 ? value.formatted(.number.precision(.fractionLength(0))) + " Hz" : "Not reported"
+        value > 0 ? value.formatted(.number.precision(.fractionLength(0))) + " Hz" : "未报告"
     }
 
     static func milliseconds(_ seconds: Double) -> String {
@@ -22,7 +22,7 @@ enum AudioFormatHelper {
     /// A hardware identifier such as iPhone15,4.
     static var deviceModelIdentifier: String {
         #if targetEnvironment(simulator)
-        return "Simulator"
+        return "模拟器"
         #else
         var info = utsname()
         uname(&info)

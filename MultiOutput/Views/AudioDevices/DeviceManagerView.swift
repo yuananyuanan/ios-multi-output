@@ -4,10 +4,10 @@ struct DeviceManagerView: View {
     let model: DeviceManagerViewModel
 
     var body: some View {
-        Screen(title: "Devices") {
-            Card(title: "Choose a Route", symbol: "airplayaudio", tint: Theme.sky) {
+        Screen(title: "设备") {
+            Card(title: "选择路由", symbol: "airplayaudio", tint: Theme.sky) {
                 HStack {
-                    Text("Open Apple's picker for AirPlay and Bluetooth destinations.")
+                    Text("打开系统选择器，选 AirPlay 或蓝牙输出。")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                     Spacer()
@@ -15,16 +15,16 @@ struct DeviceManagerView: View {
                 }
             }
 
-            Card(title: "Active Outputs", symbol: "speaker.wave.2", tint: Theme.mint) {
-                if model.outputs.isEmpty { Text("No active output").foregroundStyle(.secondary) }
+            Card(title: "当前输出", symbol: "speaker.wave.2", tint: Theme.mint) {
+                if model.outputs.isEmpty { Text("无当前输出").foregroundStyle(.secondary) }
                 ForEach(model.outputs) { DeviceRow(device: $0, model: model) }
-                Text("iOS only lists outputs in the current route, so idle devices can't be shown here.")
+                Text("iOS 只列出当前路由里的输出，空闲设备不会显示在这里。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
 
-            Card(title: "Inputs", symbol: "mic", tint: Theme.lavender) {
-                if model.inputs.isEmpty { Text("No inputs reported").foregroundStyle(.secondary) }
+            Card(title: "输入", symbol: "mic", tint: Theme.lavender) {
+                if model.inputs.isEmpty { Text("未报告输入").foregroundStyle(.secondary) }
                 ForEach(model.inputs) { DeviceRow(device: $0, model: model) }
             }
         }
@@ -51,7 +51,7 @@ private struct DeviceRow: View {
                     Text(device.kind.title).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                StatusPill(text: device.isActive ? "Active" : "Available", tint: device.isActive ? Theme.mint : Theme.sky)
+                StatusPill(text: device.isActive ? "使用中" : "可用", tint: device.isActive ? Theme.mint : Theme.sky)
             }
             .foregroundStyle(.primary)
         }
@@ -64,24 +64,24 @@ struct DeviceDetailView: View {
 
     var body: some View {
         Screen(title: device.name) {
-            Card(title: "Device", symbol: device.kind.symbol) {
-                MetricRow(label: "Type", value: device.kind.title)
+            Card(title: "设备", symbol: device.kind.symbol) {
+                MetricRow(label: "类型", value: device.kind.title)
                 MetricRow(label: "Direction", value: device.direction.rawValue.capitalized)
-                MetricRow(label: "Status", value: device.isActive ? "In current route" : "Available")
-                MetricRow(label: "Spatial Audio", value: device.isSpatialAudioEnabled ? "On" : "Off")
-                MetricRow(label: "Hardware call processing", value: device.hasHardwareVoiceCallProcessing ? "Yes" : "No")
+                MetricRow(label: "状态", value: device.isActive ? "在当前路由中" : "可用")
+                MetricRow(label: "空间音频", value: device.isSpatialAudioEnabled ? "开" : "关")
+                MetricRow(label: "硬件通话处理", value: device.hasHardwareVoiceCallProcessing ? "是" : "否")
                 if device.direction == .output {
-                    MetricRow(label: "\(model.mode.title) routing", value: model.eligibility(of: device).label)
+                    MetricRow(label: "\(model.mode.title)路由", value: model.eligibility(of: device).label)
                 }
             }
 
-            Card(title: "Channels", symbol: "square.split.2x1", tint: Theme.mint) {
-                if device.channels.isEmpty { Text("Not reported by iOS").foregroundStyle(.secondary) }
-                ForEach(device.channels, id: \.self) { MetricRow(label: "Channel \($0.number)", value: $0.name) }
+            Card(title: "声道", symbol: "square.split.2x1", tint: Theme.mint) {
+                if device.channels.isEmpty { Text("iOS 未报告").foregroundStyle(.secondary) }
+                ForEach(device.channels, id: \.self) { MetricRow(label: "声道 \($0.number)", value: $0.name) }
             }
 
             if !device.dataSources.isEmpty {
-                Card(title: "Data Sources", symbol: "list.bullet", tint: Theme.sky) {
+                Card(title: "数据源", symbol: "list.bullet", tint: Theme.sky) {
                     ForEach(device.dataSources, id: \.self) { Text($0).font(.subheadline) }
                 }
             }

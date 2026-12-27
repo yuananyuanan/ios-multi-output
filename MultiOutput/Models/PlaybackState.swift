@@ -5,9 +5,9 @@ enum PlaybackState: Equatable {
 
     var title: String {
         switch self {
-        case .stopped: "Stopped"
-        case .playing: "Playing"
-        case .paused: "Paused"
+        case .stopped: "已停止"
+        case .playing: "播放中"
+        case .paused: "已暂停"
         }
     }
 }
@@ -17,9 +17,9 @@ enum EngineStatus: Equatable {
 
     var title: String {
         switch self {
-        case .idle: "Idle"
-        case .running: "Running"
-        case .failed: "Failed"
+        case .idle: "空闲"
+        case .running: "运行中"
+        case .failed: "失败"
         }
     }
 }
@@ -44,10 +44,10 @@ nonisolated struct LevelReading: Sendable, Equatable {
 
 struct DiagnosticEvent: Identifiable, Equatable {
     enum Kind: String {
-        case route = "Route"
-        case interruption = "Interruption"
-        case engine = "Engine"
-        case error = "Error"
+        case route = "路由"
+        case interruption = "中断"
+        case engine = "引擎"
+        case error = "错误"
     }
 
     let id = UUID()
@@ -58,9 +58,9 @@ struct DiagnosticEvent: Identifiable, Equatable {
 
 struct CompatibilityRecord: Identifiable, Codable, Equatable {
     enum Outcome: String, Codable {
-        case works = "Works"
-        case fails = "Fails"
-        case restricted = "Restricted by iOS"
+        case works = "可用"
+        case fails = "不可用"
+        case restricted = "受 iOS 限制"
 
         static func from(engineStarted: Bool, requested: Int, heard: Int) -> Outcome {
             guard engineStarted, heard > 0 else { return engineStarted ? .fails : .restricted }

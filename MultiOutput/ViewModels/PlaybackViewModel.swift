@@ -124,7 +124,7 @@ final class PlaybackViewModel {
         stack.devices.refresh()
         try stack.engine.play(source, channelMap: currentMap(), parameters: stack.signalParameters)
         stack.monitor.resetTiming()
-        stack.monitor.log(.engine, "Playing \(source.title) to \(stack.devices.route.summary)")
+        stack.monitor.log(.engine, "正在播放 \(source.title) 到 \(stack.devices.route.summary)")
         startTimingUpdates()
     }
 

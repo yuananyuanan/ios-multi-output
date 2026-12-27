@@ -87,8 +87,8 @@ struct LevelVisualizer: View {
         .frame(height: 64)
         .animation(reduceMotion ? nil : .linear(duration: 0.08), value: history)
         .accessibilityElement()
-        .accessibilityLabel("Audio level")
-        .accessibilityValue(history.last.map { "\(Int(min($0 * 3, 1) * 100)) percent" } ?? "Silent")
+        .accessibilityLabel("音频电平")
+        .accessibilityValue(history.last.map { "\(Int(min($0 * 3, 1) * 100)) percent" } ?? "静音")
     }
 }
 

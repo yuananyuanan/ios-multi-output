@@ -6,44 +6,44 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section {
-                Picker("Sample Rate", selection: $model.configuration.preferredSampleRate) {
-                    Text("System Default").tag(Double?.none)
+                Picker("采样率", selection: $model.configuration.preferredSampleRate) {
+                    Text("系统默认").tag(Double?.none)
                     ForEach(SettingsViewModel.sampleRates, id: \.self) { Text(AudioFormatHelper.hertz($0)).tag(Double?.some($0)) }
                 }
-                Picker("Buffer", selection: $model.configuration.preferredBufferMilliseconds) {
-                    Text("System Default").tag(Double?.none)
+                Picker("缓冲", selection: $model.configuration.preferredBufferMilliseconds) {
+                    Text("系统默认").tag(Double?.none)
                     ForEach(SettingsViewModel.bufferSizes, id: \.self) { Text("\(Int($0)) ms").tag(Double?.some($0)) }
                 }
-                LabeledContent("Current Rate", value: AudioFormatHelper.hertz(model.grantedSampleRate))
-                LabeledContent("Current Buffer", value: AudioFormatHelper.milliseconds(model.grantedBuffer))
+                LabeledContent("当前采样率", value: AudioFormatHelper.hertz(model.grantedSampleRate))
+                LabeledContent("当前缓冲", value: AudioFormatHelper.milliseconds(model.grantedBuffer))
             } header: {
-                Text("Audio Quality")
+                Text("音频质量")
             } footer: {
-                Text("These are requests. iOS decides the final values based on the hardware in use.")
+                Text("这些只是请求值，最终由 iOS 按当前硬件决定。")
             }
 
             Section {
-                Toggle("Mix With Other Apps", isOn: $model.configuration.mixWithOthers)
+                Toggle("与其他 App 混音", isOn: $model.configuration.mixWithOthers)
             } header: {
-                Text("Audio Session")
+                Text("音频会话")
             } footer: {
-                Text("Doesn't apply to Dual Route. Developers report that combining this with Multi-Route can stop the volume buttons working.")
+                Text("不适用于双路模式。有开发者报告与多路模式同开可能导致音量键失效。")
             }
 
-            Section("Test Tone") {
-                LabeledContent("Frequency") {
+            Section("测试音") {
+                LabeledContent("频率") {
                     Stepper("\(Int(model.configuration.toneFrequency)) Hz", value: $model.configuration.toneFrequency, in: 100...8_000, step: 100)
                 }
-                LabeledContent("Level") {
-                    Slider(value: $model.configuration.toneLevel, in: 0.05...0.5).accessibilityLabel("Test tone level")
+                LabeledContent("电平") {
+                    Slider(value: $model.configuration.toneLevel, in: 0.05...0.5).accessibilityLabel("测试音电平")
                 }
-                LabeledContent("Length") {
+                LabeledContent("时长") {
                     Stepper("\(Int(model.configuration.signalDuration)) s", value: $model.configuration.signalDuration, in: 1...30)
                 }
             }
         }
         .scrollContentBackground(.hidden)
         .background(Theme.background)
-        .navigationTitle("Settings")
+        .navigationTitle("设置")
     }
 }

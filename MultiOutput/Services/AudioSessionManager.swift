@@ -26,7 +26,7 @@ final class AudioSessionManager {
         observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
             let began = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt) == AVAudioSession.InterruptionType.began.rawValue
             Task { @MainActor in
-                self?.onInterruption?(began ? "Interruption began" : "Interruption ended", began)
+                self?.onInterruption?(began ? "中断开始" : "中断结束", began)
             }
         })
 
@@ -95,14 +95,14 @@ final class AudioSessionManager {
 
     nonisolated private static func describe(_ reason: AVAudioSession.RouteChangeReason) -> String {
         switch reason {
-        case .newDeviceAvailable: "New device connected"
-        case .oldDeviceUnavailable: "Device disconnected"
-        case .categoryChange: "Session category changed"
-        case .override: "Route overridden"
-        case .wakeFromSleep: "Woke from sleep"
-        case .noSuitableRouteForCategory: "No suitable route for this category"
-        case .routeConfigurationChange: "Route configuration changed"
-        default: "Route changed"
+        case .newDeviceAvailable: "新设备已连接"
+        case .oldDeviceUnavailable: "设备已断开"
+        case .categoryChange: "会话类别已变化"
+        case .override: "路由被覆盖"
+        case .wakeFromSleep: "从睡眠唤醒"
+        case .noSuitableRouteForCategory: "此类别无合适路由"
+        case .routeConfigurationChange: "路由配置已变化"
+        default: "路由已变化"
         }
     }
 }

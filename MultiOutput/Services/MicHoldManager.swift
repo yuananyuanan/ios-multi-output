@@ -1,0 +1,227 @@
+import AVFoundation
+import Foundation
+import Observation
+
+/// 实验功能「本机麦克风占位」。
+///
+/// 目的：在滴滴车主开始行程录音之前，先激活一个
+/// 「输入 = iPhone 本机麦克风、输出 = 蓝牙媒体通道（A2DP）」的音频会话并保持运行，
+/// 观察滴滴是否会继承这条路由，而不是打开蓝牙通话通道（HFP，车机显示「通话中」）。
+///
+/// 诚实说明：iOS 里每个 App 管自己的音频会话，第三方 App 无法锁死滴滴的路由。
+/// 本功能只是抢先占位 + 路由变化时重新声明本机麦克风偏好，效果必须实车验证，
+/// 不保证能压住滴滴。录音数据只在内存里丢弃，不保存、不上传。
+@MainActor
+@Observable
+final class MicHoldManager {
+    private(set) var isOn = false
+    private(set) var isStarting = false
+    private(set) var inputDescription = "未开启"
+    private(set) var outputDescription = "未开启"
+    private(set) var statusText = "未开启"
+    private(set) var lastEvent = ""
+    /// 输入是否为本机麦克风（占位是否守住的核心指标）。
+    private(set) var inputIsBuiltInMic = false
+    /// 输出是否走蓝牙通话通道（HFP）——为 true 说明车机大概率显示「通话中」。
+    private(set) var outputIsHandsFree = false
+
+    @ObservationIgnored private let session = AVAudioSession.sharedInstance()
+    @ObservationIgnored private var engine: AVAudioEngine?
+    @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    @ObservationIgnored var onEvent: ((String) -> Void)?
+
+    func setOn(_ on: Bool) async {
+        if on { await start() } else { stop() }
+    }
+
+    func start() async {
+        guard !isOn, !isStarting else { return }
+        isStarting = true
+        defer { isStarting = false }
+        do {
+            try await PermissionsManager.ensureMicrophone()
+            try activateSession()
+            try startEngine()
+            startObserving()
+            isOn = true
+            statusText = "占位运行中"
+            refreshRouteDescriptions()
+            log("本机麦克风占位已开启：输入 \(inputDescription)，输出 \(outputDescription)")
+        } catch {
+            statusText = "开启失败：\(AudioErrorHandler.message(for: error))"
+            log(statusText)
+            teardownEngine()
+        }
+    }
+
+    func stop() {
+        guard isOn else { return }
+        isOn = false
+        stopObserving()
+        teardownEngine()
+        try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        statusText = "未开启"
+        inputDescription = "未开启"
+        outputDescription = "未开启"
+        inputIsBuiltInMic = false
+        outputIsHandsFree = false
+        log("本机麦克风占位已关闭")
+    }
+
+    // MARK: - 会话与引擎
+
+    private func activateSession() throws {
+        // 关键选项：
+        // - .allowBluetoothA2DP：允许输出走蓝牙媒体通道（立体声）。
+        // - 不加 .allowBluetoothHFP：不主动请求蓝牙通话通道，避免车机进入「通话中」。
+        // - 不加 .defaultToSpeaker：否则可能把输出抢回本机扬声器，而不是车机蓝牙。
+        // - .mixWithOthers：允许与音乐/导航等其他 App 声音共存，不打断它们。
+        try session.setCategory(
+            .playAndRecord,
+            mode: .default,
+            options: [.allowBluetoothA2DP, .mixWithOthers]
+        )
+        try preferBuiltInMic()
+        try session.setActive(true)
+        // 明确取消扬声器强制输出，让系统按 A2DP 路由走。
+        try? session.overrideOutputAudioPort(.none)
+        // 激活后再声明一次：部分设备上激活会重置首选输入。
+        try preferBuiltInMic()
+    }
+
+    private func preferBuiltInMic() throws {
+        guard let builtIn = session.availableInputs?.first(where: { $0.portType == .builtInMic }) else {
+            return
+        }
+        try session.setPreferredInput(builtIn)
+    }
+
+    private func startEngine() throws {
+        teardownEngine()
+        let engine = AVAudioEngine()
+        let input = engine.inputNode
+        // 监听输入只为保持会话活跃；采样直接丢弃，不保存。
+        input.installTap(onBus: 0, bufferSize: 1024, format: nil) { _, _ in }
+        // 静音连接输出，避免啸叫，同时让引擎完整运行以便后台保活
+        // （Info.plist 已声明 UIBackgroundModes = audio）。
+        engine.connect(input, to: engine.mainMixerNode, format: nil)
+        engine.mainMixerNode.outputVolume = 0
+        engine.prepare()
+        try engine.start()
+        self.engine = engine
+    }
+
+    private func teardownEngine() {
+        guard let engine else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        self.engine = nil
+    }
+
+    // MARK: - 路由变化与中断
+
+    private func startObserving() {
+        guard observers.isEmpty else { return }
+        let center = NotificationCenter.default
+        observers.append(center.addObserver(
+            forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in self?.handleRouteChange() }
+        })
+        observers.append(center.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
+                .flatMap(AVAudioSession.InterruptionType.init(rawValue:))
+            let shouldResume = ((note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0)
+                & AVAudioSession.InterruptionOptions.shouldResume.rawValue != 0
+            Task { @MainActor in self?.handleInterruption(type: type, shouldResume: shouldResume) }
+        })
+    }
+
+    private func stopObserving() {
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+        observers = []
+    }
+
+    private func handleRouteChange() {
+        guard isOn else { return }
+        refreshRouteDescriptions()
+        log("路由变化：输入 \(inputDescription)，输出 \(outputDescription)")
+        // 输入被抢走时重新声明本机麦克风偏好（不保证系统采纳）。
+        if !inputIsBuiltInMic {
+            do {
+                try preferBuiltInMic()
+                refreshRouteDescriptions()
+                log("已重新声明本机麦克风，当前输入 \(inputDescription)")
+            } catch {
+                log("重新声明本机麦克风失败：\(AudioErrorHandler.message(for: error))")
+            }
+        }
+    }
+
+    private func handleInterruption(type: AVAudioSession.InterruptionType?, shouldResume: Bool) {
+        guard isOn else { return }
+        switch type {
+        case .began:
+            statusText = "被系统中断（来电等）"
+            log("占位会话被中断")
+        case .ended:
+            statusText = "占位运行中"
+            if shouldResume {
+                do {
+                    try activateSession()
+                    if engine?.isRunning != true { try startEngine() }
+                    log("中断结束，已恢复占位")
+                } catch {
+                    statusText = "中断后恢复失败：\(AudioErrorHandler.message(for: error))"
+                    log(statusText)
+                }
+            }
+            refreshRouteDescriptions()
+        default:
+            break
+        }
+    }
+
+    // MARK: - 路由展示
+
+    func refreshRouteDescriptions() {
+        let route = session.currentRoute
+        inputIsBuiltInMic = route.inputs.contains { $0.portType == .builtInMic }
+        outputIsHandsFree = route.outputs.contains { $0.portType == .bluetoothHFP }
+        inputDescription = route.inputs.isEmpty
+            ? "无输入"
+            : route.inputs.map { "\(Self.portLabel($0.portType))（\($0.portName)）" }.joined(separator: " + ")
+        outputDescription = route.outputs.isEmpty
+            ? "无输出"
+            : route.outputs.map { "\(Self.portLabel($0.portType))（\($0.portName)）" }.joined(separator: " + ")
+    }
+
+    private func log(_ message: String) {
+        lastEvent = message
+        onEvent?(message)
+    }
+
+    nonisolated static func portLabel(_ type: AVAudioSession.Port) -> String {
+        switch type {
+        case .builtInMic: "本机麦克风"
+        case .builtInSpeaker: "本机扬声器"
+        case .builtInReceiver: "听筒"
+        case .bluetoothA2DP: "蓝牙媒体 A2DP"
+        case .bluetoothHFP: "蓝牙通话 HFP"
+        case .bluetoothLE: "蓝牙 LE"
+        case .carAudio: "CarPlay 车机"
+        case .headphones: "有线耳机"
+        case .headsetMic: "耳机麦克风"
+        case .usbAudio: "USB 音频"
+        case .airPlay: "AirPlay"
+        case .lineOut: "线路输出"
+        case .lineIn: "线路输入"
+        case .HDMI: "HDMI"
+        case .displayPort: "DisplayPort"
+        case .continuityMicrophone: "连续互通麦克风"
+        default: "其他"
+        }
+    }
+}

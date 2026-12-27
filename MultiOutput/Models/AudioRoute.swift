@@ -7,17 +7,17 @@ enum RoutingMode: String, Codable, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .systemRoute: "System Route"
-        case .multiRoute: "Multi-Route"
-        case .dualRoute: "Dual Route"
+        case .systemRoute: "系统路由"
+        case .multiRoute: "多路模式"
+        case .dualRoute: "双路模式"
         }
     }
 
     var detail: String {
         switch self {
-        case .systemRoute: "One destination chosen by iOS. Works with the speaker, Bluetooth and AirPlay."
-        case .multiRoute: "Drives eligible wired outputs at the same time: USB, line out, headphones and HDMI."
-        case .dualRoute: "Built-in speaker plus one input/output headset. Bluetooth uses call-quality audio. Needs iOS 26.2."
+        case .systemRoute: "由 iOS 选一个输出，支持扬声器、蓝牙和 AirPlay。"
+        case .multiRoute: "同时驱动符合条件的有线输出：USB、线路输出、耳机和 HDMI。"
+        case .dualRoute: "本机扬声器加一个带麦耳机，蓝牙走通话音质。需要 iOS 26.2。"
         }
     }
 
@@ -56,9 +56,9 @@ enum OutputEligibility: Equatable {
 
     var label: String {
         switch self {
-        case .eligible: "Can combine"
-        case .eligibleOnlyWhenAlone: "Single output only"
-        case .notEligible: "Can't combine in this mode"
+        case .eligible: "可组合"
+        case .eligibleOnlyWhenAlone: "只能单独输出"
+        case .notEligible: "此模式下不能组合"
         }
     }
 }
@@ -68,7 +68,7 @@ struct AudioRoute: Equatable {
     var inputs: [AudioDevice] = []
 
     var outputChannelCount: Int { outputs.reduce(0) { $0 + $1.channels.count } }
-    var summary: String { outputs.isEmpty ? "No active output" : outputs.map(\.name).joined(separator: " + ") }
+    var summary: String { outputs.isEmpty ? "无当前输出" : outputs.map(\.name).joined(separator: " + ") }
 }
 
 struct SessionSnapshot: Equatable {
@@ -89,9 +89,9 @@ struct SessionSnapshot: Equatable {
 /// A pairing from Apple's documentation. `tested` stays nil until a device run is recorded.
 struct RouteCombination: Identifiable {
     enum Support: String {
-        case documented = "Documented as supported"
-        case restricted = "Restricted by iOS"
-        case notDocumented = "Not documented"
+        case documented = "文档标注支持"
+        case restricted = "受 iOS 限制"
+        case notDocumented = "未见文档说明"
     }
 
     var id: String { name }
@@ -101,13 +101,13 @@ struct RouteCombination: Identifiable {
     let note: String
 
     static let reference: [RouteCombination] = [
-        .init(name: "USB + wired headphones", mode: "Multi-Route", support: .documented, note: "Apple's own example for the category."),
-        .init(name: "USB + HDMI", mode: "Multi-Route", support: .documented, note: "Both are listed as eligible outputs."),
-        .init(name: "Line out + headphones", mode: "Multi-Route", support: .documented, note: "Both are listed as eligible outputs."),
-        .init(name: "Speaker + wired output", mode: "Multi-Route", support: .restricted, note: "The speaker is only used when no other eligible output is connected."),
-        .init(name: "Speaker + wired headset", mode: "Dual Route", support: .documented, note: "iOS 26.2 or later. The speaker is the primary route."),
-        .init(name: "Speaker + Bluetooth headset", mode: "Dual Route", support: .documented, note: "iOS 26.2 or later. Hands-free or LE audio only."),
-        .init(name: "Bluetooth A2DP + anything", mode: "Multi-Route", support: .restricted, note: "The A2DP option can't be enabled in this category."),
-        .init(name: "AirPlay + local output", mode: "Multi-Route", support: .notDocumented, note: "AirPlay isn't on the eligible output list."),
+        .init(name: "USB + 有线耳机", mode: "多路模式", support: .documented, note: "苹果官方给出的该类别示例。"),
+        .init(name: "USB + HDMI", mode: "多路模式", support: .documented, note: "两者都在符合条件的输出列表里。"),
+        .init(name: "线路输出 + 耳机", mode: "多路模式", support: .documented, note: "两者都在符合条件的输出列表里。"),
+        .init(name: "扬声器 + 有线输出", mode: "多路模式", support: .restricted, note: "只有没有其他符合条件的输出时才用扬声器。"),
+        .init(name: "扬声器 + 有线耳机", mode: "双路模式", support: .documented, note: "iOS 26.2 及以上，扬声器为主路由。"),
+        .init(name: "扬声器 + 蓝牙耳机", mode: "双路模式", support: .documented, note: "iOS 26.2 及以上，仅免提或 LE 音频。"),
+        .init(name: "蓝牙 A2DP + 其他", mode: "多路模式", support: .restricted, note: "此类别下无法开启 A2DP 选项。"),
+        .init(name: "AirPlay + 本地输出", mode: "多路模式", support: .notDocumented, note: "AirPlay 不在符合条件的输出列表里。"),
     ]
 }

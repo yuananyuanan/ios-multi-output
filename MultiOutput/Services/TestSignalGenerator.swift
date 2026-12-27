@@ -7,11 +7,11 @@ enum TestSignal: String, CaseIterable, Identifiable, Codable {
 
     var title: String {
         switch self {
-        case .left: "Left Channel"
-        case .right: "Right Channel"
-        case .stereo: "Stereo"
-        case .sweep: "Frequency Sweep"
-        case .whiteNoise: "White Noise"
+        case .left: "左声道"
+        case .right: "右声道"
+        case .stereo: "立体声"
+        case .sweep: "频率扫频"
+        case .whiteNoise: "白噪声"
         }
     }
 

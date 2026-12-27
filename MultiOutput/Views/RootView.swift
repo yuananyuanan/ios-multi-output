@@ -18,22 +18,22 @@ struct RootView: View {
     var body: some View {
         TabView {
             NavigationStack { DashboardView(model: dashboard, playback: playback) }
-                .tabItem { Label("Dashboard", systemImage: "gauge.with.dots.needle.33percent") }
+                .tabItem { Label("首页", systemImage: "gauge.with.dots.needle.33percent") }
             NavigationStack { DeviceManagerView(model: devices) }
-                .tabItem { Label("Devices", systemImage: "hifispeaker.2") }
+                .tabItem { Label("设备", systemImage: "hifispeaker.2") }
             NavigationStack { MultiOutputStudioView(model: playback) }
-                .tabItem { Label("Studio", systemImage: "slider.horizontal.3") }
+                .tabItem { Label("工作台", systemImage: "slider.horizontal.3") }
             NavigationStack { DiagnosticsView(stack: stack, playback: playback) }
-                .tabItem { Label("Diagnostics", systemImage: "waveform.path.ecg") }
+                .tabItem { Label("诊断", systemImage: "waveform.path.ecg") }
             NavigationStack { SettingsView(model: settings) }
-                .tabItem { Label("Settings", systemImage: "gearshape") }
+                .tabItem { Label("设置", systemImage: "gearshape") }
         }
         .tint(Theme.lavender)
-        .alert("Audio Problem", isPresented: Binding(
+        .alert("音频出错", isPresented: Binding(
             get: { stack.errorMessage != nil },
             set: { if !$0 { stack.errorMessage = nil } }
         )) {
-            Button("OK", role: .cancel) {}
+            Button("好", role: .cancel) {}
         } message: {
             Text(stack.errorMessage ?? "")
         }

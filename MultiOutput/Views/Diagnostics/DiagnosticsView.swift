@@ -7,34 +7,34 @@ struct DiagnosticsView: View {
     var body: some View {
         let snapshot = stack.session.snapshot
 
-        Screen(title: "Diagnostics") {
+        Screen(title: "诊断") {
             NavigationLink {
                 AudioTestLabView(model: playback)
             } label: {
-                Card(title: "Audio Test Lab", symbol: "tuningfork", tint: Theme.peach) {
-                    Text("Channel tests, sweep, noise, latency and route verification.")
+                Card(title: "音频测试实验室", symbol: "tuningfork", tint: Theme.peach) {
+                    Text("声道测试、扫频、噪声、延迟与路由验证。")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                 }
             }
             .foregroundStyle(.primary)
 
-            Card(title: "Audio Session", symbol: "slider.vertical.3", tint: Theme.sky) {
-                MetricRow(label: "Category", value: snapshot.category)
-                MetricRow(label: "Mode", value: snapshot.mode)
-                MetricRow(label: "Sample rate", value: AudioFormatHelper.hertz(snapshot.sampleRate))
-                MetricRow(label: "Output channels", value: "\(snapshot.outputChannels) of \(snapshot.maximumOutputChannels)")
-                MetricRow(label: "I/O buffer", value: AudioFormatHelper.milliseconds(snapshot.ioBufferDuration))
-                MetricRow(label: "Output latency", value: AudioFormatHelper.milliseconds(snapshot.outputLatency))
-                MetricRow(label: "Input latency", value: AudioFormatHelper.milliseconds(snapshot.inputLatency))
-                MetricRow(label: "Engine presentation latency", value: AudioFormatHelper.milliseconds(stack.engine.presentationLatency))
-                MetricRow(label: "Interruptions", value: "\(stack.monitor.interruptionCount)")
-                MetricRow(label: "Other audio playing", value: snapshot.isOtherAudioPlaying ? "Yes" : "No")
+            Card(title: "音频会话", symbol: "slider.vertical.3", tint: Theme.sky) {
+                MetricRow(label: "类别", value: snapshot.category)
+                MetricRow(label: "模式", value: snapshot.mode)
+                MetricRow(label: "采样率", value: AudioFormatHelper.hertz(snapshot.sampleRate))
+                MetricRow(label: "输出声道", value: "\(snapshot.outputChannels) of \(snapshot.maximumOutputChannels)")
+                MetricRow(label: "I/O 缓冲", value: AudioFormatHelper.milliseconds(snapshot.ioBufferDuration))
+                MetricRow(label: "输出延迟", value: AudioFormatHelper.milliseconds(snapshot.outputLatency))
+                MetricRow(label: "输入延迟", value: AudioFormatHelper.milliseconds(snapshot.inputLatency))
+                MetricRow(label: "引擎呈现延迟", value: AudioFormatHelper.milliseconds(stack.engine.presentationLatency))
+                MetricRow(label: "中断次数", value: "\(stack.monitor.interruptionCount)")
+                MetricRow(label: "其他音频播放中", value: snapshot.isOtherAudioPlaying ? "是" : "否")
             }
 
-            EventCard(title: "Route-Change History", symbol: "arrow.triangle.swap", tint: Theme.mint, events: stack.monitor.routeHistory)
-            EventCard(title: "Error Log", symbol: "exclamationmark.triangle", tint: Theme.peach, events: stack.monitor.errors)
-            EventCard(title: "All Events", symbol: "list.bullet.rectangle", tint: Theme.lavender, events: stack.monitor.events)
+            EventCard(title: "路由变化记录", symbol: "arrow.triangle.swap", tint: Theme.mint, events: stack.monitor.routeHistory)
+            EventCard(title: "错误日志", symbol: "exclamationmark.triangle", tint: Theme.peach, events: stack.monitor.errors)
+            EventCard(title: "全部事件", symbol: "list.bullet.rectangle", tint: Theme.lavender, events: stack.monitor.events)
         }
         .onAppear { stack.session.refreshSnapshot() }
     }
@@ -48,7 +48,7 @@ private struct EventCard: View {
 
     var body: some View {
         Card(title: title, symbol: symbol, tint: tint) {
-            if events.isEmpty { Text("Nothing recorded yet").font(.subheadline).foregroundStyle(.secondary) }
+            if events.isEmpty { Text("暂无记录").font(.subheadline).foregroundStyle(.secondary) }
             ForEach(events.prefix(12)) { event in
                 VStack(alignment: .leading) {
                     Text(event.message).font(.subheadline)

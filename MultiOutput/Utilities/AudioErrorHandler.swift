@@ -11,13 +11,13 @@ enum AppAudioError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .noOutput: "No audio output is available."
-        case .modeUnavailable(let mode): "\(mode) isn't available on this version of iOS."
+        case .noOutput: "没有可用的音频输出。"
+        case .modeUnavailable(let mode): "\(mode)在此 iOS 版本上不可用。"
         case .channelMapRejected(let status): "iOS rejected the output routing (\(AudioErrorHandler.statusText(status)))."
-        case .outputUnitUnavailable: "The audio engine's output unit isn't available."
-        case .signalUnavailable: "The test signal couldn't be created."
-        case .microphoneDenied: "Microphone access is off. Turn it on in Settings to measure latency."
-        case .noClickDetected: "The microphone didn't pick up the test click. Raise the volume and try again."
+        case .outputUnitUnavailable: "音频引擎的输出单元不可用。"
+        case .signalUnavailable: "无法创建测试信号。"
+        case .microphoneDenied: "麦克风权限未开启。请到系统设置里打开后再试。"
+        case .noClickDetected: "麦克风没听到测试咔哒声，调高音量再试。"
         }
     }
 }
