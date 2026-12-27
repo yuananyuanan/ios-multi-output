@@ -56,7 +56,7 @@ final class MicHoldManager {
         isStarting = true
         defer { isStarting = false }
         // 开启失败要能还原开启前的会话，先快照。
-        let previous = SessionSnapshot(session: session)
+        let previous = MicHoldSessionSnapshot(session: session)
         do {
             try await PermissionsManager.ensureMicrophone()
             try activateSession()
@@ -312,7 +312,7 @@ final class MicHoldManager {
 
 
 /// 开启占位前的会话快照，开启失败时还原，避免把原播放会话弄坏。
-private struct SessionSnapshot {
+private struct MicHoldSessionSnapshot {
     let category: AVAudioSession.Category
     let mode: AVAudioSession.Mode
     let options: AVAudioSession.CategoryOptions
