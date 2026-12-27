@@ -1,0 +1,44 @@
+name: Build unsigned IPA
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, zh-michold]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select latest Xcode
+        run: |
+          ls /Applications | grep -i xcode || true
+          sudo xcode-select -s "$(ls -d /Applications/Xcode*.app | sort -V | tail -1)"
+          xcodebuild -version
+      - name: Build (unsigned)
+        run: |
+          xcodebuild -project MultiOutput.xcodeproj -scheme MultiOutput \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            build
+      - name: Package IPA
+        run: |
+          APP=$(find build -name 'MultiOutput.app' -path '*Release-iphoneos*' | head -1)
+          echo "APP=$APP"
+          test -n "$APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry MultiOutput-zh-michold-unsigned.ipa Payload
+          ls -lh MultiOutput-zh-michold-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MultiOutput-zh-michold-unsigned-ipa
+          path: MultiOutput-zh-michold-unsigned.ipa
+      - name: Publish IPA to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete zh-michold-build --yes --cleanup-tag || true
+          gh release create zh-michold-build MultiOutput-zh-michold-unsigned.ipa \
+            --title "多路输出 汉化占位版 (unsigned)" \
+            --notes "汉化 + 本机麦克风占位实验功能，未签名 IPA，需侧载签名后安装。真机未测。"
