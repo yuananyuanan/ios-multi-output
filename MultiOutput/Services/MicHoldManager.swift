@@ -125,11 +125,18 @@ final class MicHoldManager {
         teardownEngine()
         let engine = AVAudioEngine()
         let input = engine.inputNode
+        // 防闪退：格式无效（采样率 0/无声道）时 installTap/connect 会抛
+        // NSException 直接 abort，Swift catch 接不住。先校验再动手。
+        let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            throw AppAudioError.builtInMicUnavailable
+        }
+        input.removeTap(onBus: 0)
         // 监听输入只为保持会话活跃；采样直接丢弃，不保存。
-        input.installTap(onBus: 0, bufferSize: 1024, format: nil) { _, _ in }
-        // 静音连接输出，避免啸叫，同时让引擎完整运行以便后台保活
-        // （Info.plist 已声明 UIBackgroundModes = audio）。
-        engine.connect(input, to: engine.mainMixerNode, format: nil)
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { _, _ in }
+        // 静音连接输出，避免啸叫。必须显式传输入格式：format:nil 时
+        // 引擎按混音器立体声格式连接单声道输入，格式不匹配会 abort。
+        engine.connect(input, to: engine.mainMixerNode, format: format)
         engine.mainMixerNode.outputVolume = 0
         engine.prepare()
         try engine.start()
