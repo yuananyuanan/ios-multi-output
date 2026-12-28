@@ -28,7 +28,8 @@ final class MicHoldManager {
     private(set) var outputIsHandsFree = false
     /// 输出是否为蓝牙媒体通道（A2DP）——绿色「守住」必须同时满足此项。
     private(set) var outputIsA2DP = false
-    /// 累计守住秒数（输入本机麦克风且输出非 HFP 的时间，1 秒粒度）。
+    /// 累计守住秒数（输入本机麦克风且输出蓝牙媒体 A2DP 的时间，与绿色判定同口径；
+    /// 扬声器/听筒不算守住、不累计）。
     private(set) var heldSeconds = 0
     /// 被抢次数（守住→没守住的跳变次数）。
     private(set) var stolenCount = 0
@@ -41,8 +42,10 @@ final class MicHoldManager {
         if heldSeconds < 60 { return "\(heldSeconds)秒" }
         return "\(heldSeconds / 60)分\(heldSeconds % 60)秒"
     }
-    /// 当前是否守住：输入本机麦克风且输出不是蓝牙通话 HFP。
+    /// 当前是否守住：输入本机麦克风且输出不是蓝牙通话 HFP（重申判定口径）。
     var isGuarded: Bool { inputIsBuiltInMic && !outputIsHandsFree }
+    /// 完全守住：输入本机麦克风且输出蓝牙媒体 A2DP（绿色判定/累计秒数口径）。
+    var isFullyGuarded: Bool { inputIsBuiltInMic && outputIsA2DP }
 
     @ObservationIgnored private let session = AVAudioSession.sharedInstance()
     @ObservationIgnored private var engine: AVAudioEngine?
@@ -62,6 +65,23 @@ final class MicHoldManager {
     @ObservationIgnored private var wasGuarded: Bool?
     @ObservationIgnored private var consecutiveReassertFailures = 0
     @ObservationIgnored private var isReasserting = false
+    /// 系统中断（来电等）期间为 true：巡检/路由变化都跳过重申，不跟系统抢会话。
+    @ObservationIgnored private var isInterrupted = false
+    /// 本轮被抢已用的升级（停引擎停会话整套重启）次数，上限 3 次，守住后清零。
+    @ObservationIgnored private var escalationCount = 0
+    /// 重申后等下一轮巡检再判成败：激活后立刻读路由系统还没 settle，
+    /// 立刻判会误判失败、失败计数涨太快。
+    @ObservationIgnored private var pendingReassertJudgement = false
+    /// 累计守住的精确秒数（时间差累计，不数 tick），heldSeconds 为其整数展示。
+    @ObservationIgnored private var heldAccumulated: TimeInterval = 0
+    @ObservationIgnored private var lastGuardTickAt: Date?
+
+    /// 重申冷却：前几次 2 秒，连续失败后指数退避封顶 30 秒低频重申，
+    /// 避免没守住就每约 2 秒整套重启、跟滴滴抢路由横跳。
+    private var reassertCooldown: TimeInterval {
+        guard consecutiveReassertFailures >= 3 else { return 2 }
+        return min(30, pow(2, Double(consecutiveReassertFailures - 1)))
+    }
 
     func setOn(_ on: Bool) async {
         desiredOn = on
@@ -98,8 +118,13 @@ final class MicHoldManager {
             reassertCount = 0
             lastStolenText = "暂无"
             consecutiveReassertFailures = 0
-            statusText = "占位运行中"
+            escalationCount = 0
+            pendingReassertJudgement = false
+            isInterrupted = false
+            heldAccumulated = 0
+            lastGuardTickAt = nil
             refreshRouteDescriptions()
+            updateStatusText()
             wasGuarded = isGuarded
             startGuardTimer()
             log("本机麦克风占位已开启：输入 \(inputDescription)，输出 \(outputDescription)")
@@ -118,6 +143,9 @@ final class MicHoldManager {
         desiredOn = false
         guard isOn else { return }
         isOn = false
+        isInterrupted = false
+        pendingReassertJudgement = false
+        lastGuardTickAt = nil
         stopGuardTimer()
         stopObserving()
         teardownEngine()
@@ -267,6 +295,9 @@ final class MicHoldManager {
         guard isOn, !isReasserting else { return }
         refreshRouteDescriptions()
         noteGuardTransition()
+        updateStatusText()
+        // 中断期间不抢会话，等中断结束再重申。
+        guard !isInterrupted else { return }
         log("路由变化（\(Self.reasonLabel(reason))）：输入 \(inputDescription)，输出 \(outputDescription)")
         if !isGuarded { strongReassert(reason: "路由变化") }
     }
@@ -291,18 +322,22 @@ final class MicHoldManager {
     /// （2026-12-28 实车：刚开始压住、后面压不住）。
     /// v6 整套重申：重设类别（明确不带 .allowBluetoothHFP）→ 首选本机麦克风 →
     /// 重新激活会话 → 清输出覆盖 → 再声明首选输入；连续 3 次仍没守住则升级
-    /// 为停引擎+停用会话再整套激活，逼系统重算路由。
+    /// 为停引擎+停用会话再整套激活（每轮被抢最多升级 3 次，之后指数退避
+    /// 到 30 秒低频重申，不无限整套重启），逼系统重算路由。
     /// mode 保持 .default：.voiceChat 会招 HFP 禁用；.measurement 只关信号处理、
     /// 对路由无文档保证且可能影响输出选择，不引入新变量。
     private func strongReassert(reason: String) {
-        guard isOn, !isReasserting else { return }
-        // 冷却 2 秒：重申本身触发路由变化通知，无冷却会自激循环。
-        guard Date().timeIntervalSince(lastReassertAt) > 2 else { return }
+        guard isOn, !isReasserting, !isInterrupted, !pendingReassertJudgement else { return }
+        // 冷却随连续失败指数退避（2 秒起、封顶 30 秒）：重申本身触发路由
+        // 变化通知，无冷却会自激；没守住时低频重申，不跟滴滴横跳抢路由。
+        guard Date().timeIntervalSince(lastReassertAt) > reassertCooldown else { return }
         isReasserting = true
         defer { isReasserting = false }
         lastReassertAt = Date()
         reassertCount += 1
-        let escalate = consecutiveReassertFailures >= 3
+        // 升级（停引擎+停会话整套重启）每轮被抢最多 3 次，之后只做普通重申。
+        let escalate = consecutiveReassertFailures >= 3 && escalationCount < 3
+        if escalate { escalationCount += 1 }
         do {
             if escalate {
                 teardownEngine()
@@ -312,17 +347,55 @@ final class MicHoldManager {
             if engine?.isRunning != true { try startEngine() }
             refreshRouteDescriptions()
             noteGuardTransition()
-            if isGuarded {
-                consecutiveReassertFailures = 0
-                statusText = "占位运行中"
-                log("\(reason)：第\(reassertCount)次重申后守住，输入 \(inputDescription)，输出 \(outputDescription)")
-            } else {
-                consecutiveReassertFailures += 1
-                log("\(reason)：第\(reassertCount)次重申后仍没守住（连续\(consecutiveReassertFailures)次），输入 \(inputDescription)，输出 \(outputDescription)")
-            }
+            // 成败等下一轮巡检确认（路由 settle 后再读），这里不立刻判失败。
+            pendingReassertJudgement = true
+            updateStatusText()
+            log("\(reason)：第\(reassertCount)次\(escalate ? "升级" : "")重申已发出，等巡检确认，输入 \(inputDescription)，输出 \(outputDescription)")
         } catch {
             consecutiveReassertFailures += 1
-            log("\(reason)：第\(reassertCount)次重申失败：\(AudioErrorHandler.message(for: error))")
+            updateStatusText()
+            logFailure("\(reason)：第\(reassertCount)次重申失败（连续\(consecutiveReassertFailures)次）：\(AudioErrorHandler.message(for: error))")
+            if escalate {
+                // 升级时引擎已拆、会话已停，激活再抛错不能留 isOn=true 的空壳：
+                // 先整套恢复一次，恢复不了就如实停占位。
+                do {
+                    try activateSession()
+                    if engine?.isRunning != true { try startEngine() }
+                    refreshRouteDescriptions()
+                    pendingReassertJudgement = true
+                    updateStatusText()
+                    log("升级重申失败后已恢复会话与引擎，等巡检确认")
+                } catch {
+                    markStopped(status: "升级重申失败且恢复不了，占位已停止：\(AudioErrorHandler.message(for: error))")
+                }
+            }
+        }
+    }
+
+    /// 状态文字与真实守住状态绑定，没守住就写明正在重申及连续失败次数，不说谎。
+    private func updateStatusText() {
+        guard isOn else { return }
+        let newText: String
+        if isInterrupted {
+            newText = "被系统中断（来电等），等中断结束"
+        } else if isGuarded {
+            newText = "占位运行中"
+        } else if consecutiveReassertFailures > 0 {
+            newText = reassertCooldown >= 30
+                ? "没守住，低频重申中（连续失败\(consecutiveReassertFailures)次）"
+                : "没守住，正在重申（连续失败\(consecutiveReassertFailures)次）"
+        } else {
+            newText = "没守住，正在重申"
+        }
+        if statusText != newText { statusText = newText }
+    }
+
+    /// 失败日志降频：首次、升级时、每 5 次才进日志，防止刷满 200 条把有用记录挤掉。
+    private func logFailure(_ message: String) {
+        if consecutiveReassertFailures <= 1 || consecutiveReassertFailures % 5 == 0 {
+            log(message)
+        } else if lastEvent != message {
+            lastEvent = message
         }
     }
 
@@ -343,13 +416,37 @@ final class MicHoldManager {
     }
 
     private func guardTick() {
+        let now = Date()
+        let elapsed = lastGuardTickAt.map { now.timeIntervalSince($0) } ?? 0
+        lastGuardTickAt = now
         refreshRouteDescriptions()
         noteGuardTransition()
+        // 中断期间跳过巡检重申与失败判定，不抢会话、不累计失败。
+        guard !isInterrupted else { updateStatusText(); return }
+        // 上一轮重申的成败在此确认（路由已 settle）。
+        if pendingReassertJudgement {
+            pendingReassertJudgement = false
+            if isGuarded {
+                consecutiveReassertFailures = 0
+                escalationCount = 0
+                log("重申后巡检确认守住，输入 \(inputDescription)，输出 \(outputDescription)")
+            } else {
+                consecutiveReassertFailures += 1
+                logFailure("重申后巡检仍没守住（连续\(consecutiveReassertFailures)次），输入 \(inputDescription)，输出 \(outputDescription)")
+            }
+        }
+        if isFullyGuarded {
+            // 只在 A2DP 完全守住时累计（与绿色判定同口径），用时间差不用 tick 数。
+            heldAccumulated += min(elapsed, 2)
+            let whole = Int(heldAccumulated)
+            if heldSeconds != whole { heldSeconds = whole }
+        }
         if isGuarded {
-            heldSeconds += 1
             consecutiveReassertFailures = 0
-            if statusText != "占位运行中" { statusText = "占位运行中" }
-        } else {
+            escalationCount = 0
+        }
+        updateStatusText()
+        if !isGuarded {
             strongReassert(reason: "周期巡检")
         }
     }
@@ -370,18 +467,22 @@ final class MicHoldManager {
         guard isOn else { return }
         switch type {
         case .began:
-            statusText = "被系统中断（来电等）"
-            log("占位会话被中断")
+            isInterrupted = true
+            pendingReassertJudgement = false
+            updateStatusText()
+            log("占位会话被中断，中断期间暂停重申")
         case .ended:
             // 不管系统建不建议恢复都先整套重申：滴滴抢占可能以中断形式出现，
             // v5 在 shouldResume=false 时直接停占位，等于投降。重申失败才如实停。
+            isInterrupted = false
             lastReassertAt = .distantPast
             do {
                 try activateSession()
                 if engine?.isRunning != true { try startEngine() }
-                statusText = "占位运行中"
                 refreshRouteDescriptions()
                 noteGuardTransition()
+                // 状态按真实路由写：没守住不许无条件报「占位运行中」。
+                updateStatusText()
                 log("中断结束，已恢复占位（系统建议恢复：\(shouldResume ? "是" : "否")），输入 \(inputDescription)，输出 \(outputDescription)")
                 if !isGuarded { strongReassert(reason: "中断结束") }
             } catch {
@@ -393,13 +494,13 @@ final class MicHoldManager {
     }
 
     private func handleMediaServicesReset() {
-        guard isOn else { return }
+        guard isOn, !isInterrupted else { return }
         log("iOS 重置了媒体服务，正在重启占位")
         restartEngineAndSession(reason: "媒体服务重置")
     }
 
     private func handleEngineConfigurationChange() {
-        guard isOn, !isRestartingEngine else { return }
+        guard isOn, !isRestartingEngine, !isInterrupted else { return }
         if engine?.isRunning == true {
             refreshRouteDescriptions()
             noteGuardTransition()
@@ -423,8 +524,9 @@ final class MicHoldManager {
             step("3 会话已激活，启动引擎tap")
             try startEngine()
             step("4 引擎已启动，注册监听")
-            statusText = "占位运行中"
             refreshRouteDescriptions()
+            noteGuardTransition()
+            updateStatusText()
             log("\(reason)后已重启占位：输入 \(inputDescription)，输出 \(outputDescription)")
         } catch {
             markStopped(status: "\(reason)后重启失败，占位已停止：\(AudioErrorHandler.message(for: error))")
@@ -435,6 +537,9 @@ final class MicHoldManager {
     private func markStopped(status: String) {
         isOn = false
         desiredOn = false
+        isInterrupted = false
+        pendingReassertJudgement = false
+        lastGuardTickAt = nil
         stopGuardTimer()
         stopObserving()
         teardownEngine()
@@ -448,15 +553,21 @@ final class MicHoldManager {
 
     func refreshRouteDescriptions() {
         let route = session.currentRoute
-        inputIsBuiltInMic = route.inputs.contains { $0.portType == .builtInMic }
-        outputIsHandsFree = route.outputs.contains { $0.portType == .bluetoothHFP }
-        outputIsA2DP = route.outputs.contains { $0.portType == .bluetoothA2DP }
-        inputDescription = route.inputs.isEmpty
+        // 值没变不赋值，避免巡检每秒触发界面重绘。
+        let builtIn = route.inputs.contains { $0.portType == .builtInMic }
+        if inputIsBuiltInMic != builtIn { inputIsBuiltInMic = builtIn }
+        let handsFree = route.outputs.contains { $0.portType == .bluetoothHFP }
+        if outputIsHandsFree != handsFree { outputIsHandsFree = handsFree }
+        let a2dp = route.outputs.contains { $0.portType == .bluetoothA2DP }
+        if outputIsA2DP != a2dp { outputIsA2DP = a2dp }
+        let input = route.inputs.isEmpty
             ? "无输入"
             : route.inputs.map { "\(Self.portLabel($0.portType))（\($0.portName)）" }.joined(separator: " + ")
-        outputDescription = route.outputs.isEmpty
+        if inputDescription != input { inputDescription = input }
+        let output = route.outputs.isEmpty
             ? "无输出"
             : route.outputs.map { "\(Self.portLabel($0.portType))（\($0.portName)）" }.joined(separator: " + ")
+        if outputDescription != output { outputDescription = output }
     }
 
     private func step(_ name: String) {
