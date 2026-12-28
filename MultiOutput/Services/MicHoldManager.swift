@@ -12,27 +12,24 @@ import Observation
 /// 诚实说明：iOS 里每个 App 管自己的音频会话，第三方 App 无法锁死滴滴的路由。
 /// 本功能只是抢先占位 + 路由变化时重新声明本机麦克风偏好，效果必须实车验证，
 /// 不保证能压住滴滴。录音数据只在内存里丢弃，不保存、不上传。
-/// 占位模式（v6.2 按钮对比实车效果）。设计依据 2026-12-28 调研：
-/// voiceChat/videoChat 更招 HFP 不做；longFormAudio 与 playAndRecord 不兼容；
-/// 现配置已是最优组合，硬化档只加快抢回，测量档换 mode 对照，
-/// CallKit 为未测实验档（中国区 App Store 禁、自签能否跑未测、通话音频爱走 HFP）。
+/// 占位模式（v6.3 简化）。v6.2 实车：CallKit 档开启失败 error 1
+/// （中国区限制，自签跑不起来）；测量档守住 0、重申 1 次，无收益；
+/// 硬化档与标准档会话配置完全相同，守住 0 是开启/切档时滴滴已占 HFP
+/// 抢不回、非配置招 HFP。v6.3 只留标准+硬化两档真能用的。
+/// voiceChat/videoChat 更招 HFP 不做；longFormAudio 与 playAndRecord 不兼容。
 enum MicHoldMode: String, CaseIterable, Identifiable {
-    case standard, hardened, measurement, callKit
+    case standard, hardened
     var id: String { rawValue }
     var title: String {
         switch self {
         case .standard: "标准"
         case .hardened: "硬化"
-        case .measurement: "测量"
-        case .callKit: "CallKit"
         }
     }
     var detail: String {
         switch self {
         case .standard: "标准巡检：playAndRecord + A2DP + 可混音 + 锁本机麦克风，每秒巡检重申，中断60秒自愈。基线对照。注意：微信/QQ语音不进系统通话记录，超60秒可能被抢路由，通话时请关占位。"
         case .hardened: "硬化：同标准配置，路由一变立即重申不等巡检，防系统提醒中断，中断30秒自愈。抢回更快，可能更耗电。微信/QQ语音超30秒可能被抢，通话时请关占位。"
-        case .measurement: "测量模式：会话 mode 换 .measurement（关信号处理），其余同标准。官方称不改优先级，实车对照验证。"
-        case .callKit: "CallKit 实验（未测）：假装一通 VoIP 通话占位。会出现系统通话界面，可能留通话记录；中国区商店禁 CallKit，自签能否跑未测，通话音频本身爱走 HFP。"
         }
     }
 }
@@ -142,18 +139,8 @@ final class MicHoldManager {
     private var interruptionHealTimeout: TimeInterval { mode == .hardened ? 30 : 60 }
     /// 查真实通话（蜂窝/VoIP 都进 CallKit）：有通话绝不自愈抢会话。
     @ObservationIgnored private let callObserver = CXCallObserver()
-    /// CallKit 实验档：假 VoIP 通话的 provider/uuid（未测，自签能否跑未知）。
-    @ObservationIgnored private var callKitProvider: CXProvider?
-    @ObservationIgnored private var callKitDelegate: MicHoldCallKitDelegate?
-    @ObservationIgnored private var callKitCallUUID: UUID?
-    /// 结束事务失败的假通话 uuid：继续排除出真实通话判定，防孤儿挡自愈。
-    @ObservationIgnored private var orphanCallUUIDs: Set<UUID> = []
-    /// didActivate 可能先于 start 置 isOn 到达，先记下、start 后消费。
-    @ObservationIgnored private var pendingCallKitActivation = false
-    @ObservationIgnored private var pendingCallKitEnded = false
     private var hasActiveCall: Bool {
-        // 排除 CallKit 实验档自己的假通话，否则自愈永远被自己挡住。
-        callObserver.calls.contains { !$0.hasEnded && $0.uuid != callKitCallUUID && !orphanCallUUIDs.contains($0.uuid) }
+        callObserver.calls.contains { !$0.hasEnded }
     }
     /// 本轮被抢已用的升级（停引擎停会话整套重启）次数，上限 3 次，守住后清零。
     @ObservationIgnored private var escalationCount = 0
@@ -215,32 +202,14 @@ final class MicHoldManager {
         do {
             step("1 请求麦克风权限")
             try await PermissionsManager.ensureMicrophone()
-            if mode == .callKit {
-                // CallKit 实验档：先报告假通话，会话由系统在 didActivate 时激活，
-                // 那时再配置类别+启动引擎。会出现系统通话界面。
-                step("2 CallKit 报告假通话")
-                try await startCallKitCall()
-                step("3 等系统激活通话会话")
-            } else {
-                step("2 权限通过，激活会话")
-                try activateSession()
-                step("3 会话已激活，启动引擎tap")
-                try startEngine()
-            }
+            step("2 权限通过，激活会话")
+            try activateSession()
+            step("3 会话已激活，启动引擎tap")
+            try startEngine()
             step("4 引擎已启动，注册监听")
             startObserving()
-            step(mode == .callKit ? "5 CallKit假通话已报告，等系统激活" : "5 全部完成，占位运行中")
+            step("5 全部完成，占位运行中")
             isOn = true
-            if mode == .callKit, pendingCallKitEnded {
-                pendingCallKitEnded = false
-                pendingCallKitActivation = false
-                markStopped(status: "CallKit 假通话在启动期间已被结束，占位已停止")
-                return
-            }
-            if mode == .callKit, pendingCallKitActivation {
-                pendingCallKitActivation = false
-                callKitDidActivate()
-            }
             lastStolenText = "暂无"
             consecutiveReassertFailures = 0
             escalationCount = 0
@@ -249,6 +218,10 @@ final class MicHoldManager {
             interruptedSince = nil
             lastGuardTickAt = nil
             refreshRouteDescriptions()
+            // 开启/切档时滴滴可能已占 HFP：整套激活已发出但路由未 settle，
+            // 先如实显示「抢回中」，等巡检确认；清重申冷却让首轮巡检能立即再重申。
+            lastReassertAt = .distantPast
+            pendingReassertJudgement = !isGuarded
             updateStatusText()
             wasGuarded = isGuarded
             startGuardTimer()
@@ -256,7 +229,6 @@ final class MicHoldManager {
         } catch {
             isOn = false
             teardownEngine()
-            endCallKitCall()
             stopObserving()
             previous.restore(on: session)
             statusText = "开启失败：\(AudioErrorHandler.message(for: error))"
@@ -278,12 +250,7 @@ final class MicHoldManager {
         teardownEngine()
         lastOverrideSpeaker = nil
         try? session.overrideOutputAudioPort(.none)
-        if mode == .callKit {
-            // 通话会话归系统管，结束假通话即可，不自己 setActive(false)。
-            endCallKitCall()
-        } else {
-            try? session.setActive(false, options: .notifyOthersOnDeactivation)
-        }
+        try? session.setActive(false, options: .notifyOthersOnDeactivation)
         statusText = "未开启"
         inputDescription = "未开启"
         outputDescription = "未开启"
@@ -301,11 +268,11 @@ final class MicHoldManager {
         // - 不加 .allowBluetoothHFP：不主动请求蓝牙通话通道，避免车机进入「通话中」。
         // - 不加 .defaultToSpeaker：否则可能把输出抢回本机扬声器，而不是车机蓝牙。
         // - .mixWithOthers：允许与音乐/导航等其他 App 声音共存，不打断它们。
-        // 测量档换 .measurement（关信号处理，官方称不改路由优先级）对照；
-        // 其余档 .default。voiceChat/videoChat 更招 HFP，明确不用。
+        // mode .default。voiceChat/videoChat 更招 HFP，明确不用；
+        // .measurement 实车守住 0 无收益，v6.3 已删测量档。
         try session.setCategory(
             .playAndRecord,
-            mode: mode == .measurement ? .measurement : .default,
+            mode: .default,
             options: [.allowBluetoothA2DP, .mixWithOthers]
         )
         // 硬化档防横幅来电提醒打断会话（官方：只防系统提醒类中断，不防滴滴）；
@@ -313,10 +280,7 @@ final class MicHoldManager {
         try? session.setPrefersNoInterruptionsFromSystemAlerts(mode == .hardened)
         try preferBuiltInMic()
         step("2.1 setCategory完成，setActive")
-        // CallKit 档会话归系统激活/停用，App 只配置类别与偏好，绝不自己 setActive。
-        if mode != .callKit {
-            try session.setActive(true)
-        }
+        try session.setActive(true)
         step("2.2 setActive完成，设置输出端口")
         applyOutputOverride()
         // 激活后再声明一次：部分设备上激活会重置首选输入。
@@ -481,7 +445,7 @@ final class MicHoldManager {
         mutateStats { $0.reassertCount += 1 }
         persistStats()
         // 升级（停引擎+停会话整套重启）每轮被抢最多 3 次，之后只做普通重申。
-        let escalate = mode != .callKit && consecutiveReassertFailures >= 3 && escalationCount < 3
+        let escalate = consecutiveReassertFailures >= 3 && escalationCount < 3
         if escalate { escalationCount += 1 }
         do {
             if escalate {
@@ -531,6 +495,8 @@ final class MicHoldManager {
             }
         } else if isGuarded {
             newText = "占位运行中"
+        } else if pendingReassertJudgement || consecutiveReassertFailures == 0 {
+            newText = "抢回中（还没回到本机麦克风 + 蓝牙媒体，等巡检确认）"
         } else if consecutiveReassertFailures > 0 {
             newText = reassertCooldown >= 30
                 ? "没守住，低频重申中（连续失败\(consecutiveReassertFailures)次）"
@@ -748,120 +714,10 @@ final class MicHoldManager {
         stopGuardTimer()
         stopObserving()
         teardownEngine()
-        endCallKitCall()
         statusText = status
         refreshRouteDescriptions()
         log(status)
         onStopped?()
-    }
-
-    // MARK: - CallKit 实验档（未测）
-
-    private func startCallKitCall() async throws {
-        if callKitProvider == nil {
-            let config = CXProviderConfiguration(localizedName: "多路输出占位")
-            config.supportsVideo = false
-            config.maximumCallsPerCallGroup = 1
-            config.supportedHandleTypes = [.generic]
-            // 尽量不污染最近通话记录（系统是否照做未测）。
-            config.includesCallsInRecents = false
-            let provider = CXProvider(configuration: config)
-            let delegate = MicHoldCallKitDelegate(manager: self)
-            provider.setDelegate(delegate, queue: .main)
-            callKitProvider = provider
-            callKitDelegate = delegate
-        }
-        let uuid = UUID()
-        callKitCallUUID = uuid
-        let action = CXStartCallAction(
-            call: uuid,
-            handle: CXHandle(type: .generic, value: "本机麦克风占位")
-        )
-        action.isVideo = false
-        do {
-            try await CXCallController().request(CXTransaction(action: action))
-        } catch {
-            callKitCallUUID = nil
-            throw error
-        }
-    }
-
-    private func endCallKitCall() {
-        guard let uuid = callKitCallUUID else { return }
-        callKitCallUUID = nil
-        orphanCallUUIDs.insert(uuid)
-        let action = CXEndCallAction(call: uuid)
-        CXCallController().request(CXTransaction(action: action)) { [weak self] error in
-            guard let error else { return }
-            Task { @MainActor in
-                self?.log("结束 CallKit 假通话事务失败，假通话可能残留系统界面：\(error.localizedDescription)")
-            }
-        }
-    }
-
-    /// 系统激活通话会话后：配置类别+锁本机麦克风+启动引擎。
-    func callKitDidActivate() {
-        guard mode == .callKit else { return }
-        guard isOn else { pendingCallKitActivation = true; return }
-        isInterrupted = false
-        interruptedSince = nil
-        do {
-            try activateSession()
-            if engine?.isRunning != true { try startEngine() }
-            refreshRouteDescriptions()
-            noteGuardTransition()
-            updateStatusText()
-            log("CallKit 通话会话已激活，输入 \(inputDescription)，输出 \(outputDescription)")
-            if !isGuarded { strongReassert(reason: "CallKit激活") }
-        } catch {
-            log("CallKit 激活后配置失败：\(AudioErrorHandler.message(for: error))")
-        }
-    }
-
-    func callKitDidDeactivate() {
-        guard mode == .callKit else { return }
-        teardownEngine()
-        // 挂起巡检重申：didDeactivate 多半是真实来电接管，绝不抢会话。
-        // 自愈超时后若无真实通话会尝试恢复，有通话则一直等。
-        if isOn {
-            isInterrupted = true
-            interruptedSince = Date()
-            pendingReassertJudgement = false
-            updateStatusText()
-        }
-        log("CallKit 通话会话被系统停用（可能有真实通话），暂停重申等系统恢复")
-    }
-
-    func callKitHeldChanged(_ held: Bool) {
-        guard isOn, mode == .callKit else { return }
-        if held {
-            isInterrupted = true
-            interruptedSince = Date()
-            pendingReassertJudgement = false
-            updateStatusText()
-            log("CallKit 假通话被保持，暂停重申")
-        } else {
-            log("CallKit 假通话保持解除，等系统重新激活会话")
-        }
-    }
-
-    /// 用户在系统通话界面挂断/系统结束假通话：占位如实停止。
-    func callKitCallEndedBySystem() {
-        if let uuid = callKitCallUUID { orphanCallUUIDs.remove(uuid) }
-        guard mode == .callKit else { return }
-        guard isOn else { pendingCallKitEnded = true; return }
-        callKitCallUUID = nil
-        markStopped(status: "CallKit 假通话已被结束，占位已停止")
-    }
-
-    func callKitProviderReset() {
-        // reset 后 provider 已失效，必须清掉下次重建。
-        callKitProvider = nil
-        callKitDelegate = nil
-        guard mode == .callKit else { return }
-        guard isOn else { pendingCallKitEnded = true; return }
-        callKitCallUUID = nil
-        markStopped(status: "CallKit provider 被系统重置，占位已停止")
     }
 
     // MARK: - 路由展示
@@ -942,42 +798,3 @@ private struct MicHoldSessionSnapshot {
 }
 
 
-/// CallKit provider 代理（实验档）。回调在主队列，转发给 MicHoldManager。
-final class MicHoldCallKitDelegate: NSObject, CXProviderDelegate {
-    weak var manager: MicHoldManager?
-
-    init(manager: MicHoldManager) {
-        self.manager = manager
-    }
-
-    func providerDidReset(_ provider: CXProvider) {
-        MainActor.assumeIsolated { manager?.callKitProviderReset() }
-    }
-
-    func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
-        action.fulfill()
-        provider.reportOutgoingCall(with: action.callUUID, connectedAt: Date())
-    }
-
-    func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
-        action.fulfill()
-        MainActor.assumeIsolated { manager?.callKitCallEndedBySystem() }
-    }
-
-    func provider(_ provider: CXProvider, perform action: CXSetHeldCallAction) {
-        action.fulfill()
-        MainActor.assumeIsolated { manager?.callKitHeldChanged(action.isOnHold) }
-    }
-
-    func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
-        action.fulfill()
-    }
-
-    func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
-        MainActor.assumeIsolated { manager?.callKitDidActivate() }
-    }
-
-    func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
-        MainActor.assumeIsolated { manager?.callKitDidDeactivate() }
-    }
-}
