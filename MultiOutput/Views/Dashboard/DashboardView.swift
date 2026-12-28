@@ -16,6 +16,12 @@ struct DashboardView: View {
                 MetricRow(label: "当前输入", value: model.stack.micHold.inputDescription)
                 MetricRow(label: "当前输出", value: model.stack.micHold.outputDescription)
                 MetricRow(label: "上次步骤", value: model.stack.micHold.lastStep)
+                if model.stack.micHold.isOn {
+                    MetricRow(label: "累计守住", value: model.stack.micHold.heldText)
+                    MetricRow(label: "被抢次数", value: "\(model.stack.micHold.stolenCount) 次")
+                    MetricRow(label: "重申次数", value: "\(model.stack.micHold.reassertCount) 次")
+                    MetricRow(label: "最近被抢", value: model.stack.micHold.lastStolenText)
+                }
                 if !model.stack.micHold.lastEvent.isEmpty {
                     MetricRow(label: "最近事件", value: model.stack.micHold.lastEvent)
                 }
