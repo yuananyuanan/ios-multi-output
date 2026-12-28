@@ -273,8 +273,14 @@ def main():
         prev = json.load(open(os.path.join(BASE, "node-meta.json")))["nodes"]
     except Exception:
         pass
+    ok_count = sum(1 for r in nodes.values() if r["ok"])
+    tcp_ok = sum(1 for r in results if r["ok"])
+    prev_ok = sum(1 for r in prev.values() if r.get("ok"))
+    guard = guard_decision(len(results), tcp_ok, ok_count, prev_ok)
     for k, r in nodes.items():
-        if r["ok"]:
+        if guard:
+            r["fail_streak"] = prev.get(k, {}).get("fail_streak", 0) or 0
+        elif r["ok"]:
             r["fail_streak"] = 0
         else:
             r["fail_streak"] = (prev.get(k, {}).get("fail_streak", 0) or 0) + 1
@@ -282,15 +288,36 @@ def main():
             "source_nodes": len(links), "unique_endpoints": len(test_items),
             "tcp_tested": len(results), "h2_ok": len(h2_ok), "runner": "github-actions",
             "unmatched": unmatched, "nodes": nodes,
-            "representative": rep}
-    with open(os.path.join(BASE, "node-meta.json"), "w") as f:
-        json.dump(meta, f, ensure_ascii=False, indent=1)
+            "representative": rep, "guard_triggered": guard}
     report = build_report(meta, time.time() - t0)
     day = datetime.now(CST).strftime("%Y%m%d")
     with open(os.path.join(BASE, f"report-{day}.md"), "w") as f: f.write(report)
     print(report)
+    if guard:
+        print(f"GUARD_TRIGGERED: {guard}；未写 node-meta.json、未写 KV、fail_streak 未递增",
+              file=sys.stderr)
+        return
+    with open(os.path.join(BASE, "node-meta.json"), "w") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=1)
     upload_kv(meta)
 
+
+def guard_decision(tcp_tested, tcp_ok, ok_count, prev_ok):
+    """All-failure guard: return reason string if this run looks like a broken
+    test path rather than real node deaths, else None.
+
+    Rationale: nodes span independent providers (Cloudflare WARP, UR vless,
+    http). Every directly-tested TCP endpoint failing at once, or ok count
+    collapsing to <=10% of yesterday's healthy count, is far more likely a
+    tester-side fault (egress/UDP/proxy) than simultaneous real deaths.
+    Writing such a run to KV would increment every fail_streak and, after
+    2 days, mass-evict healthy nodes from the merged subscription.
+    """
+    if tcp_tested >= 5 and tcp_ok == 0:
+        return f"直测TCP端点{tcp_tested}个全灭，疑似测试路径故障"
+    if prev_ok >= 20 and ok_count <= max(2, prev_ok * 0.1):
+        return f"通数由昨日{prev_ok}骤降至{ok_count}（≤10%），疑似测试路径故障"
+    return None
 
 def slim_meta(meta):
     keep = ["scheme", "orig_name", "ok", "country_code", "country", "city", "ip_type",
@@ -316,6 +343,9 @@ def build_report(meta, elapsed):
              f"通 {len(ok)}，不通/未测 {len(rs)-len(ok)}。耗时 {elapsed/60:.1f} 分钟。",
              "口径：GitHub Actions runner（欧美出口）实测，延迟/速率不是用户本地值；站点连通性按出口 IP 测、"
              "同出口节点共用结果；IP 类型为 ip-api 字段+ASN 启发式推断。", ""]
+    if meta.get("guard_triggered"):
+        lines.insert(1, f"⚠️ 全失败保护触发：{meta['guard_triggered']}。本轮结果未写 KV、"
+                        "未覆盖 node-meta.json、fail_streak 未递增；先查测试路径，勿当节点真死。")
     lines.append("## 国家分布（通的端点）")
     for c, n in collections.Counter(f"{FLAG(r['country_code'])}{r['country']}" for r in ok).most_common():
         lines.append(f"- {c}: {n}")
