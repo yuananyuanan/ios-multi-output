@@ -232,6 +232,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				INFOPLIST_FILE = Config/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "多路输出";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "需要麦克风权限：用于「本机麦克风占位」实验（保持本机麦克风输入、蓝牙媒体输出）和延迟测量。录音不保存、不上传。";
@@ -242,7 +243,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 6.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.yuanan.MultiOutputZh;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 			};
@@ -254,6 +255,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				INFOPLIST_FILE = Config/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "多路输出";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "需要麦克风权限：用于「本机麦克风占位」实验（保持本机麦克风输入、蓝牙媒体输出）和延迟测量。录音不保存、不上传。";
@@ -264,7 +266,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 6.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.yuanan.MultiOutputZh;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 			};
@@ -277,7 +279,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 6.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.MultiOutputTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/MultiOutput.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/MultiOutput";
@@ -291,7 +293,7 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				GENERATE_INFOPLIST_FILE = YES;
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 6.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.example.MultiOutputTests;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/MultiOutput.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/MultiOutput";

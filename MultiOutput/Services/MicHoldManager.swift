@@ -1,4 +1,5 @@
 import AVFoundation
+import CallKit
 import Foundation
 import Observation
 
@@ -11,6 +12,38 @@ import Observation
 /// 诚实说明：iOS 里每个 App 管自己的音频会话，第三方 App 无法锁死滴滴的路由。
 /// 本功能只是抢先占位 + 路由变化时重新声明本机麦克风偏好，效果必须实车验证，
 /// 不保证能压住滴滴。录音数据只在内存里丢弃，不保存、不上传。
+/// 占位模式（v6.2 按钮对比实车效果）。设计依据 2026-12-28 调研：
+/// voiceChat/videoChat 更招 HFP 不做；longFormAudio 与 playAndRecord 不兼容；
+/// 现配置已是最优组合，硬化档只加快抢回，测量档换 mode 对照，
+/// CallKit 为未测实验档（中国区 App Store 禁、自签能否跑未测、通话音频爱走 HFP）。
+enum MicHoldMode: String, CaseIterable, Identifiable {
+    case standard, hardened, measurement, callKit
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .standard: "标准"
+        case .hardened: "硬化"
+        case .measurement: "测量"
+        case .callKit: "CallKit"
+        }
+    }
+    var detail: String {
+        switch self {
+        case .standard: "标准巡检：playAndRecord + A2DP + 可混音 + 锁本机麦克风，每秒巡检重申，中断60秒自愈。基线对照。注意：微信/QQ语音不进系统通话记录，超60秒可能被抢路由，通话时请关占位。"
+        case .hardened: "硬化：同标准配置，路由一变立即重申不等巡检，防系统提醒中断，中断30秒自愈。抢回更快，可能更耗电。微信/QQ语音超30秒可能被抢，通话时请关占位。"
+        case .measurement: "测量模式：会话 mode 换 .measurement（关信号处理），其余同标准。官方称不改优先级，实车对照验证。"
+        case .callKit: "CallKit 实验（未测）：假装一通 VoIP 通话占位。会出现系统通话界面，可能留通话记录；中国区商店禁 CallKit，自签能否跑未测，通话音频本身爱走 HFP。"
+        }
+    }
+}
+
+/// 每档独立计数，方便实车对比。持久化，重启 App 不丢。
+struct MicHoldModeStats: Codable {
+    var heldSeconds: Double = 0
+    var stolenCount = 0
+    var reassertCount = 0
+}
+
 @MainActor
 @Observable
 final class MicHoldManager {
@@ -28,13 +61,45 @@ final class MicHoldManager {
     private(set) var outputIsHandsFree = false
     /// 输出是否为蓝牙媒体通道（A2DP）——绿色「守住」必须同时满足此项。
     private(set) var outputIsA2DP = false
-    /// 累计守住秒数（输入本机麦克风且输出蓝牙媒体 A2DP 的时间，与绿色判定同口径；
-    /// 扬声器/听筒不算守住、不累计）。
-    private(set) var heldSeconds = 0
-    /// 被抢次数（守住→没守住的跳变次数）。
-    private(set) var stolenCount = 0
-    /// 强力重申次数（被抢后重新声明类别/首选输入/激活会话）。
-    private(set) var reassertCount = 0
+    /// 当前占位模式（持久化，切换即重启占位会话生效）。
+    private(set) var mode: MicHoldMode = MicHoldMode(
+        rawValue: UserDefaults.standard.string(forKey: "micHoldMode") ?? ""
+    ) ?? .standard
+    /// 每档独立计数（守住秒数/被抢/重申），持久化对比。
+    private(set) var statsByMode: [String: MicHoldModeStats] = MicHoldManager.loadStats()
+    /// 当前档累计守住秒数（输入本机麦克风且输出 A2DP，与绿色判定同口径）。
+    var heldSeconds: Int { Int(statsByMode[mode.rawValue]?.heldSeconds ?? 0) }
+    var stolenCount: Int { statsByMode[mode.rawValue]?.stolenCount ?? 0 }
+    var reassertCount: Int { statsByMode[mode.rawValue]?.reassertCount ?? 0 }
+
+    private static func loadStats() -> [String: MicHoldModeStats] {
+        guard let data = UserDefaults.standard.data(forKey: "micHoldStatsByMode"),
+              let decoded = try? JSONDecoder().decode([String: MicHoldModeStats].self, from: data)
+        else { return [:] }
+        return decoded
+    }
+
+    private func persistStats() {
+        if let data = try? JSONEncoder().encode(statsByMode) {
+            UserDefaults.standard.set(data, forKey: "micHoldStatsByMode")
+        }
+    }
+
+    private func mutateStats(_ change: (inout MicHoldModeStats) -> Void) {
+        var stats = statsByMode[mode.rawValue] ?? MicHoldModeStats()
+        change(&stats)
+        statsByMode[mode.rawValue] = stats
+    }
+
+    func stats(for mode: MicHoldMode) -> MicHoldModeStats {
+        statsByMode[mode.rawValue] ?? MicHoldModeStats()
+    }
+
+    func resetStats() {
+        statsByMode = [:]
+        persistStats()
+        log("占位计数已清零")
+    }
     /// 最近一次被抢时刻（无则「暂无」）。
     private(set) var lastStolenText = "暂无"
 
@@ -55,6 +120,7 @@ final class MicHoldManager {
     @ObservationIgnored var onStopped: (() -> Void)?
     /// 开关目标状态与串行队列：快速拨动时后到操作等前一个完成，且只执行最新目标。
     @ObservationIgnored private var desiredOn = false
+    @ObservationIgnored private var desiredMode: MicHoldMode?
     @ObservationIgnored private var operationTask: Task<Void, Never>?
     @ObservationIgnored private var isRestartingEngine = false
     @ObservationIgnored private var lastReassertAt: Date = .distantPast
@@ -67,13 +133,33 @@ final class MicHoldManager {
     @ObservationIgnored private var isReasserting = false
     /// 系统中断（来电等）期间为 true：巡检/路由变化都跳过重申，不跟系统抢会话。
     @ObservationIgnored private var isInterrupted = false
+    /// 中断开始时刻。v6.1 只等中断结束通知清标志，通知不来就永远卡死
+    /// （2026-12-28 实车：18:25 被抢后中断卡 HFP 至少 14 分钟）。
+    /// v6.2 中断超时自愈：超过阈值且无真实通话，强制清标志整套重申。
+    @ObservationIgnored private var interruptedSince: Date?
+    /// 中断自愈阈值：真实来电铃声/短中断一般远短于此；滴滴录音抢占
+    /// 不发结束通知，60 秒足够区分，又不至于卡太久。
+    private var interruptionHealTimeout: TimeInterval { mode == .hardened ? 30 : 60 }
+    /// 查真实通话（蜂窝/VoIP 都进 CallKit）：有通话绝不自愈抢会话。
+    @ObservationIgnored private let callObserver = CXCallObserver()
+    /// CallKit 实验档：假 VoIP 通话的 provider/uuid（未测，自签能否跑未知）。
+    @ObservationIgnored private var callKitProvider: CXProvider?
+    @ObservationIgnored private var callKitDelegate: MicHoldCallKitDelegate?
+    @ObservationIgnored private var callKitCallUUID: UUID?
+    /// 结束事务失败的假通话 uuid：继续排除出真实通话判定，防孤儿挡自愈。
+    @ObservationIgnored private var orphanCallUUIDs: Set<UUID> = []
+    /// didActivate 可能先于 start 置 isOn 到达，先记下、start 后消费。
+    @ObservationIgnored private var pendingCallKitActivation = false
+    @ObservationIgnored private var pendingCallKitEnded = false
+    private var hasActiveCall: Bool {
+        // 排除 CallKit 实验档自己的假通话，否则自愈永远被自己挡住。
+        callObserver.calls.contains { !$0.hasEnded && $0.uuid != callKitCallUUID && !orphanCallUUIDs.contains($0.uuid) }
+    }
     /// 本轮被抢已用的升级（停引擎停会话整套重启）次数，上限 3 次，守住后清零。
     @ObservationIgnored private var escalationCount = 0
     /// 重申后等下一轮巡检再判成败：激活后立刻读路由系统还没 settle，
     /// 立刻判会误判失败、失败计数涨太快。
     @ObservationIgnored private var pendingReassertJudgement = false
-    /// 累计守住的精确秒数（时间差累计，不数 tick），heldSeconds 为其整数展示。
-    @ObservationIgnored private var heldAccumulated: TimeInterval = 0
     @ObservationIgnored private var lastGuardTickAt: Date?
 
     /// 重申冷却：前几次 2 秒，连续失败后指数退避封顶 30 秒低频重申，
@@ -96,6 +182,30 @@ final class MicHoldManager {
         await task.value
     }
 
+    /// 切换占位模式：开着就停旧会话、用新模式重启；计数按档分开记。
+    /// 与开关共用串行队列，快速切换不竞态、只执行最新目标。
+    func setMode(_ newMode: MicHoldMode) async {
+        desiredMode = newMode
+        guard newMode != mode || operationTask != nil else { return }
+        let previous = operationTask
+        let task = Task { @MainActor in
+            await previous?.value
+            // 只执行最新目标：连切时中间档不完整重启一遍。
+            guard self.desiredMode == newMode, self.mode != newMode else { return }
+            let wasOn = self.isOn && self.desiredOn
+            if self.isOn {
+                self.stop()
+                if wasOn { self.desiredOn = true }
+            }
+            self.mode = newMode
+            UserDefaults.standard.set(newMode.rawValue, forKey: "micHoldMode")
+            self.log("占位模式切换为「\(newMode.title)」")
+            if wasOn { await self.start() }
+        }
+        operationTask = task
+        await task.value
+    }
+
     func start() async {
         guard !isOn, !isStarting else { return }
         isStarting = true
@@ -105,23 +215,38 @@ final class MicHoldManager {
         do {
             step("1 请求麦克风权限")
             try await PermissionsManager.ensureMicrophone()
-            step("2 权限通过，激活会话")
-            try activateSession()
-            step("3 会话已激活，启动引擎tap")
-            try startEngine()
+            if mode == .callKit {
+                // CallKit 实验档：先报告假通话，会话由系统在 didActivate 时激活，
+                // 那时再配置类别+启动引擎。会出现系统通话界面。
+                step("2 CallKit 报告假通话")
+                try await startCallKitCall()
+                step("3 等系统激活通话会话")
+            } else {
+                step("2 权限通过，激活会话")
+                try activateSession()
+                step("3 会话已激活，启动引擎tap")
+                try startEngine()
+            }
             step("4 引擎已启动，注册监听")
             startObserving()
-            step("5 全部完成，占位运行中")
+            step(mode == .callKit ? "5 CallKit假通话已报告，等系统激活" : "5 全部完成，占位运行中")
             isOn = true
-            heldSeconds = 0
-            stolenCount = 0
-            reassertCount = 0
+            if mode == .callKit, pendingCallKitEnded {
+                pendingCallKitEnded = false
+                pendingCallKitActivation = false
+                markStopped(status: "CallKit 假通话在启动期间已被结束，占位已停止")
+                return
+            }
+            if mode == .callKit, pendingCallKitActivation {
+                pendingCallKitActivation = false
+                callKitDidActivate()
+            }
             lastStolenText = "暂无"
             consecutiveReassertFailures = 0
             escalationCount = 0
             pendingReassertJudgement = false
             isInterrupted = false
-            heldAccumulated = 0
+            interruptedSince = nil
             lastGuardTickAt = nil
             refreshRouteDescriptions()
             updateStatusText()
@@ -131,6 +256,7 @@ final class MicHoldManager {
         } catch {
             isOn = false
             teardownEngine()
+            endCallKitCall()
             stopObserving()
             previous.restore(on: session)
             statusText = "开启失败：\(AudioErrorHandler.message(for: error))"
@@ -144,6 +270,7 @@ final class MicHoldManager {
         guard isOn else { return }
         isOn = false
         isInterrupted = false
+        interruptedSince = nil
         pendingReassertJudgement = false
         lastGuardTickAt = nil
         stopGuardTimer()
@@ -151,7 +278,12 @@ final class MicHoldManager {
         teardownEngine()
         lastOverrideSpeaker = nil
         try? session.overrideOutputAudioPort(.none)
-        try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        if mode == .callKit {
+            // 通话会话归系统管，结束假通话即可，不自己 setActive(false)。
+            endCallKitCall()
+        } else {
+            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        }
         statusText = "未开启"
         inputDescription = "未开启"
         outputDescription = "未开启"
@@ -169,14 +301,22 @@ final class MicHoldManager {
         // - 不加 .allowBluetoothHFP：不主动请求蓝牙通话通道，避免车机进入「通话中」。
         // - 不加 .defaultToSpeaker：否则可能把输出抢回本机扬声器，而不是车机蓝牙。
         // - .mixWithOthers：允许与音乐/导航等其他 App 声音共存，不打断它们。
+        // 测量档换 .measurement（关信号处理，官方称不改路由优先级）对照；
+        // 其余档 .default。voiceChat/videoChat 更招 HFP，明确不用。
         try session.setCategory(
             .playAndRecord,
-            mode: .default,
+            mode: mode == .measurement ? .measurement : .default,
             options: [.allowBluetoothA2DP, .mixWithOthers]
         )
+        // 硬化档防横幅来电提醒打断会话（官方：只防系统提醒类中断，不防滴滴）；
+        // 其他档恢复默认，避免模式间串扰。
+        try? session.setPrefersNoInterruptionsFromSystemAlerts(mode == .hardened)
         try preferBuiltInMic()
         step("2.1 setCategory完成，setActive")
-        try session.setActive(true)
+        // CallKit 档会话归系统激活/停用，App 只配置类别与偏好，绝不自己 setActive。
+        if mode != .callKit {
+            try session.setActive(true)
+        }
         step("2.2 setActive完成，设置输出端口")
         applyOutputOverride()
         // 激活后再声明一次：部分设备上激活会重置首选输入。
@@ -299,7 +439,7 @@ final class MicHoldManager {
         // 中断期间不抢会话，等中断结束再重申。
         guard !isInterrupted else { return }
         log("路由变化（\(Self.reasonLabel(reason))）：输入 \(inputDescription)，输出 \(outputDescription)")
-        if !isGuarded { strongReassert(reason: "路由变化") }
+        if !isGuarded { strongReassert(reason: "路由变化", force: mode == .hardened) }
     }
 
     nonisolated static func reasonLabel(_ reason: AVAudioSession.RouteChangeReason?) -> String {
@@ -326,17 +466,22 @@ final class MicHoldManager {
     /// 到 30 秒低频重申，不无限整套重启），逼系统重算路由。
     /// mode 保持 .default：.voiceChat 会招 HFP 禁用；.measurement 只关信号处理、
     /// 对路由无文档保证且可能影响输出选择，不引入新变量。
-    private func strongReassert(reason: String) {
+    private func strongReassert(reason: String, force: Bool = false) {
         guard isOn, !isReasserting, !isInterrupted, !pendingReassertJudgement else { return }
         // 冷却随连续失败指数退避（2 秒起、封顶 30 秒）：重申本身触发路由
         // 变化通知，无冷却会自激；没守住时低频重申，不跟滴滴横跳抢路由。
-        guard Date().timeIntervalSince(lastReassertAt) > reassertCooldown else { return }
+        // 硬化档 force 只绕首轮冷却：距上次至少2秒、且连续失败<3 才允许，
+        // 失败多了必须走指数退避，防约1Hz整套激活横跳。
+        let sinceLast = Date().timeIntervalSince(lastReassertAt)
+        let forceAllowed = force && sinceLast >= 2 && consecutiveReassertFailures < 3
+        guard forceAllowed || sinceLast > reassertCooldown else { return }
         isReasserting = true
         defer { isReasserting = false }
         lastReassertAt = Date()
-        reassertCount += 1
+        mutateStats { $0.reassertCount += 1 }
+        persistStats()
         // 升级（停引擎+停会话整套重启）每轮被抢最多 3 次，之后只做普通重申。
-        let escalate = consecutiveReassertFailures >= 3 && escalationCount < 3
+        let escalate = mode != .callKit && consecutiveReassertFailures >= 3 && escalationCount < 3
         if escalate { escalationCount += 1 }
         do {
             if escalate {
@@ -377,7 +522,13 @@ final class MicHoldManager {
         guard isOn else { return }
         let newText: String
         if isInterrupted {
-            newText = "被系统中断（来电等），等中断结束"
+            let waited = Int(interruptedSince.map { Date().timeIntervalSince($0) } ?? 0)
+            if hasActiveCall {
+                newText = "通话中（已中断\(waited)秒），等通话结束恢复占位"
+            } else {
+                let remain = max(0, Int(interruptionHealTimeout) - waited)
+                newText = "被系统中断（已等\(waited)秒，\(remain)秒后自动重试恢复）"
+            }
         } else if isGuarded {
             newText = "占位运行中"
         } else if consecutiveReassertFailures > 0 {
@@ -421,8 +572,18 @@ final class MicHoldManager {
         lastGuardTickAt = now
         refreshRouteDescriptions()
         noteGuardTransition()
-        // 中断期间跳过巡检重申与失败判定，不抢会话、不累计失败。
-        guard !isInterrupted else { updateStatusText(); return }
+        // 中断期间跳过巡检重申与失败判定，不抢会话、不累计失败；
+        // 但中断超时且无真实通话时自愈，防止结束通知不来永久卡死。
+        if isInterrupted {
+            if interruptedSince == nil { interruptedSince = now }
+            let waited = interruptedSince.map { now.timeIntervalSince($0) } ?? 0
+            if waited >= interruptionHealTimeout, !hasActiveCall {
+                healFromStuckInterruption(waited: waited)
+            } else {
+                updateStatusText()
+            }
+            return
+        }
         // 上一轮重申的成败在此确认（路由已 settle）。
         if pendingReassertJudgement {
             pendingReassertJudgement = false
@@ -436,10 +597,11 @@ final class MicHoldManager {
             }
         }
         if isFullyGuarded {
-            // 只在 A2DP 完全守住时累计（与绿色判定同口径），用时间差不用 tick 数。
-            heldAccumulated += min(elapsed, 2)
-            let whole = Int(heldAccumulated)
-            if heldSeconds != whole { heldSeconds = whole }
+            // 只在 A2DP 完全守住时累计（与绿色判定同口径），用时间差不用 tick 数，
+            // 记到当前模式档下。
+            let before = heldSeconds
+            mutateStats { $0.heldSeconds += min(elapsed, 2) }
+            if heldSeconds != before { persistStats() }
         }
         if isGuarded {
             consecutiveReassertFailures = 0
@@ -455,7 +617,8 @@ final class MicHoldManager {
     private func noteGuardTransition() {
         let guarded = isGuarded
         if wasGuarded == true, !guarded {
-            stolenCount += 1
+            mutateStats { $0.stolenCount += 1 }
+            persistStats()
             let fmt = DateFormatter()
             fmt.dateFormat = "HH:mm:ss"
             lastStolenText = fmt.string(from: Date())
@@ -463,30 +626,71 @@ final class MicHoldManager {
         wasGuarded = guarded
     }
 
+    /// 中断超时自愈：结束通知迟迟不来（滴滴录音抢占的典型形态）、
+    /// 且 CallKit 无真实通话时，强制清中断标志整套重申。
+    /// 激活抛错说明系统仍不让恢复（多半真中断未结束）：回到中断状态
+    /// 重新计时，60 秒后再试，绝不 markStopped 投降、也不高频横跳。
+    private func healFromStuckInterruption(waited: TimeInterval) {
+        isInterrupted = false
+        interruptedSince = nil
+        lastReassertAt = .distantPast
+        do {
+            try activateSession()
+            if engine?.isRunning != true { try startEngine() }
+            refreshRouteDescriptions()
+            noteGuardTransition()
+            updateStatusText()
+            log("中断已等\(Int(waited))秒无结束通知且无通话，自动恢复占位，输入 \(inputDescription)，输出 \(outputDescription)")
+            // 不立刻再整套激活一遍：交下一轮巡检判定成败与重申。
+            pendingReassertJudgement = true
+            lastReassertAt = Date()
+        } catch {
+            isInterrupted = true
+            interruptedSince = Date()
+            updateStatusText()
+            log("中断超时自愈激活失败（\(AudioErrorHandler.message(for: error))），继续等中断结束，\(Int(interruptionHealTimeout))秒后再试")
+        }
+    }
+
     private func handleInterruption(type: AVAudioSession.InterruptionType?, shouldResume: Bool) {
         guard isOn else { return }
         switch type {
         case .began:
+            // 重复 began 不重置计时，否则自愈永远等不到。
+            if !isInterrupted { interruptedSince = Date() }
             isInterrupted = true
             pendingReassertJudgement = false
             updateStatusText()
             log("占位会话被中断，中断期间暂停重申")
         case .ended:
+            // 真实通话中到达的 ended 不抢会话，继续等（自愈有通话保护兜底）。
+            if hasActiveCall {
+                isInterrupted = true
+                if interruptedSince == nil { interruptedSince = Date() }
+                updateStatusText()
+                log("中断结束通知到达但真实通话中，继续等通话结束")
+                return
+            }
             // 不管系统建不建议恢复都先整套重申：滴滴抢占可能以中断形式出现，
-            // v5 在 shouldResume=false 时直接停占位，等于投降。重申失败才如实停。
+            // v5 在 shouldResume=false 时直接停占位，等于投降。
+            // 自愈后迟到的 ended 也走这里；激活抛错回中断重试，不投降停占位。
             isInterrupted = false
+            interruptedSince = nil
             lastReassertAt = .distantPast
             do {
                 try activateSession()
                 if engine?.isRunning != true { try startEngine() }
                 refreshRouteDescriptions()
                 noteGuardTransition()
-                // 状态按真实路由写：没守住不许无条件报「占位运行中」。
                 updateStatusText()
                 log("中断结束，已恢复占位（系统建议恢复：\(shouldResume ? "是" : "否")），输入 \(inputDescription)，输出 \(outputDescription)")
-                if !isGuarded { strongReassert(reason: "中断结束") }
+                pendingReassertJudgement = true
+                lastReassertAt = Date()
             } catch {
-                markStopped(status: "中断后恢复失败，占位已停止：\(AudioErrorHandler.message(for: error))")
+                isInterrupted = true
+                interruptedSince = Date()
+                updateStatusText()
+                log("中断后恢复激活失败（\(AudioErrorHandler.message(for: error))），\(Int(interruptionHealTimeout))秒后自动重试")
             }
         default:
             break
@@ -538,15 +742,126 @@ final class MicHoldManager {
         isOn = false
         desiredOn = false
         isInterrupted = false
+        interruptedSince = nil
         pendingReassertJudgement = false
         lastGuardTickAt = nil
         stopGuardTimer()
         stopObserving()
         teardownEngine()
+        endCallKitCall()
         statusText = status
         refreshRouteDescriptions()
         log(status)
         onStopped?()
+    }
+
+    // MARK: - CallKit 实验档（未测）
+
+    private func startCallKitCall() async throws {
+        if callKitProvider == nil {
+            let config = CXProviderConfiguration(localizedName: "多路输出占位")
+            config.supportsVideo = false
+            config.maximumCallsPerCallGroup = 1
+            config.supportedHandleTypes = [.generic]
+            // 尽量不污染最近通话记录（系统是否照做未测）。
+            config.includesCallsInRecents = false
+            let provider = CXProvider(configuration: config)
+            let delegate = MicHoldCallKitDelegate(manager: self)
+            provider.setDelegate(delegate, queue: .main)
+            callKitProvider = provider
+            callKitDelegate = delegate
+        }
+        let uuid = UUID()
+        callKitCallUUID = uuid
+        let action = CXStartCallAction(
+            call: uuid,
+            handle: CXHandle(type: .generic, value: "本机麦克风占位")
+        )
+        action.isVideo = false
+        do {
+            try await CXCallController().request(CXTransaction(action: action))
+        } catch {
+            callKitCallUUID = nil
+            throw error
+        }
+    }
+
+    private func endCallKitCall() {
+        guard let uuid = callKitCallUUID else { return }
+        callKitCallUUID = nil
+        orphanCallUUIDs.insert(uuid)
+        let action = CXEndCallAction(call: uuid)
+        CXCallController().request(CXTransaction(action: action)) { [weak self] error in
+            guard let error else { return }
+            Task { @MainActor in
+                self?.log("结束 CallKit 假通话事务失败，假通话可能残留系统界面：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// 系统激活通话会话后：配置类别+锁本机麦克风+启动引擎。
+    func callKitDidActivate() {
+        guard mode == .callKit else { return }
+        guard isOn else { pendingCallKitActivation = true; return }
+        isInterrupted = false
+        interruptedSince = nil
+        do {
+            try activateSession()
+            if engine?.isRunning != true { try startEngine() }
+            refreshRouteDescriptions()
+            noteGuardTransition()
+            updateStatusText()
+            log("CallKit 通话会话已激活，输入 \(inputDescription)，输出 \(outputDescription)")
+            if !isGuarded { strongReassert(reason: "CallKit激活") }
+        } catch {
+            log("CallKit 激活后配置失败：\(AudioErrorHandler.message(for: error))")
+        }
+    }
+
+    func callKitDidDeactivate() {
+        guard mode == .callKit else { return }
+        teardownEngine()
+        // 挂起巡检重申：didDeactivate 多半是真实来电接管，绝不抢会话。
+        // 自愈超时后若无真实通话会尝试恢复，有通话则一直等。
+        if isOn {
+            isInterrupted = true
+            interruptedSince = Date()
+            pendingReassertJudgement = false
+            updateStatusText()
+        }
+        log("CallKit 通话会话被系统停用（可能有真实通话），暂停重申等系统恢复")
+    }
+
+    func callKitHeldChanged(_ held: Bool) {
+        guard isOn, mode == .callKit else { return }
+        if held {
+            isInterrupted = true
+            interruptedSince = Date()
+            pendingReassertJudgement = false
+            updateStatusText()
+            log("CallKit 假通话被保持，暂停重申")
+        } else {
+            log("CallKit 假通话保持解除，等系统重新激活会话")
+        }
+    }
+
+    /// 用户在系统通话界面挂断/系统结束假通话：占位如实停止。
+    func callKitCallEndedBySystem() {
+        if let uuid = callKitCallUUID { orphanCallUUIDs.remove(uuid) }
+        guard mode == .callKit else { return }
+        guard isOn else { pendingCallKitEnded = true; return }
+        callKitCallUUID = nil
+        markStopped(status: "CallKit 假通话已被结束，占位已停止")
+    }
+
+    func callKitProviderReset() {
+        // reset 后 provider 已失效，必须清掉下次重建。
+        callKitProvider = nil
+        callKitDelegate = nil
+        guard mode == .callKit else { return }
+        guard isOn else { pendingCallKitEnded = true; return }
+        callKitCallUUID = nil
+        markStopped(status: "CallKit provider 被系统重置，占位已停止")
     }
 
     // MARK: - 路由展示
@@ -623,5 +938,46 @@ private struct MicHoldSessionSnapshot {
         try? session.setCategory(category, mode: mode, options: options)
         try? session.setPreferredInput(preferredInput)
         try? session.setActive(true)
+    }
+}
+
+
+/// CallKit provider 代理（实验档）。回调在主队列，转发给 MicHoldManager。
+final class MicHoldCallKitDelegate: NSObject, CXProviderDelegate {
+    weak var manager: MicHoldManager?
+
+    init(manager: MicHoldManager) {
+        self.manager = manager
+    }
+
+    func providerDidReset(_ provider: CXProvider) {
+        MainActor.assumeIsolated { manager?.callKitProviderReset() }
+    }
+
+    func provider(_ provider: CXProvider, perform action: CXStartCallAction) {
+        action.fulfill()
+        provider.reportOutgoingCall(with: action.callUUID, connectedAt: Date())
+    }
+
+    func provider(_ provider: CXProvider, perform action: CXEndCallAction) {
+        action.fulfill()
+        MainActor.assumeIsolated { manager?.callKitCallEndedBySystem() }
+    }
+
+    func provider(_ provider: CXProvider, perform action: CXSetHeldCallAction) {
+        action.fulfill()
+        MainActor.assumeIsolated { manager?.callKitHeldChanged(action.isOnHold) }
+    }
+
+    func provider(_ provider: CXProvider, perform action: CXSetMutedCallAction) {
+        action.fulfill()
+    }
+
+    func provider(_ provider: CXProvider, didActivate audioSession: AVAudioSession) {
+        MainActor.assumeIsolated { manager?.callKitDidActivate() }
+    }
+
+    func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
+        MainActor.assumeIsolated { manager?.callKitDidDeactivate() }
     }
 }

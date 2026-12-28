@@ -80,6 +80,18 @@ final class AudioStack {
         }
     }
 
+    /// 切换占位模式（与开关共用串行队列，切换即重启占位会话）。
+    func setMicHoldMode(_ mode: MicHoldMode) {
+        let previous = micHoldTask
+        micHoldTask = Task { @MainActor in
+            await previous?.value
+            if self.micHold.isOn { self.engine.stop() }
+            await self.micHold.setMode(mode)
+            if !self.micHold.isOn { self.applySession() }
+            self.devices.refresh()
+        }
+    }
+
     func applySession() {
         // 占位运行期间不要用播放类会话覆盖它。
         guard !micHold.isOn else { devices.refresh(); return }

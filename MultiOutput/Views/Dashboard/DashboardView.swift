@@ -12,6 +12,17 @@ struct DashboardView: View {
                     set: { model.stack.setMicHold($0) }
                 ))
                 .font(.headline)
+                Picker("占位模式", selection: Binding(
+                    get: { model.stack.micHold.mode },
+                    set: { model.stack.setMicHoldMode($0) }
+                )) {
+                    ForEach(MicHoldMode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                Text(model.stack.micHold.mode.detail)
+                    .font(.footnote).foregroundStyle(.secondary)
                 MetricRow(label: "状态", value: model.stack.micHold.statusText)
                 MetricRow(label: "当前输入", value: model.stack.micHold.inputDescription)
                 MetricRow(label: "当前输出", value: model.stack.micHold.outputDescription)
@@ -22,6 +33,16 @@ struct DashboardView: View {
                     MetricRow(label: "重申次数", value: "\(model.stack.micHold.reassertCount) 次")
                     MetricRow(label: "最近被抢", value: model.stack.micHold.lastStolenText)
                 }
+                // 每档计数分开显示，实车逐档对比（当前档带●）。
+                ForEach(MicHoldMode.allCases) { mode in
+                    let stats = model.stack.micHold.stats(for: mode)
+                    MetricRow(
+                        label: "\(mode == model.stack.micHold.mode ? "●" : "○") \(mode.title)档",
+                        value: "守住\(Int(stats.heldSeconds) / 60)分\(Int(stats.heldSeconds) % 60)秒 · 被抢\(stats.stolenCount) · 重申\(stats.reassertCount)"
+                    )
+                }
+                Button("清零各档计数") { model.stack.micHold.resetStats() }
+                    .font(.footnote)
                 if !model.stack.micHold.lastEvent.isEmpty {
                     MetricRow(label: "最近事件", value: model.stack.micHold.lastEvent)
                 }
